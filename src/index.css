@@ -27,3 +27,13 @@ table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.9
 th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.5rem; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
 td:nth-child(1), td:nth-child(3) { white-space: nowrap; }
 .tracks { margin: 0; padding-left: 1.2rem; }
+.tracks li + li { margin-top: 0.25rem; }
+.track { display: inline-flex; align-items: center; gap: 0.5rem; vertical-align: middle; }
+.cover { flex: none; width: 34px; height: 34px; border-radius: 0.25rem; object-fit: cover; background: color-mix(in srgb, currentColor 8%, transparent); }
+.genre { flex: none; font-size: 0.75rem; padding: 0.05rem 0.4rem; border-radius: 999px; background: color-mix(in srgb, currentColor 10%, transparent); opacity: 0.8; }
+.stats-panel { margin-top: 1.5rem; }
+.stats-panel h2 { margin: 0 0 0.25rem; font-size: 1.1rem; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-top: 0.75rem; font-size: 0.9rem; }
+.stats h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+.plays { font-size: 0.75rem; opacity: 0.7; white-space: nowrap; }
+@media (max-width: 40rem) { .stats { grid-template-columns: 1fr; } }

@@ -10,7 +10,7 @@ For the product requirements, see [PRODUCT.md](PRODUCT.md).
 
 The UI is a stack of layered cards. The user swipes through the cards. Animations give the cards visual appeal. The UI must be smooth and clean. At the end, the app shows images that the user can share on social media. The images mix the style of Spotify Wrapped and the workout cards of Hevy.
 
-At this time, `src/App.tsx` is a placeholder. It shows the connection flow for the two accounts, the sync, and a table of the cached workouts and tracks.
+At this time, `src/App.tsx` is a placeholder. It shows the connection flow for the two accounts, the sync, a table of the cached workouts and tracks, and the top 5 genres, artists, and songs of the year.
 
 ## Development
 
@@ -91,11 +91,13 @@ The sync runs on the server as a Workflow (`SyncWorkflow`). The user can close t
 4. If the sample has no music, the run waits up to 1 hour for the decision of the user (`POST /api/sync/continue`).
 5. The run gets the scrobbles of the workouts in rounds. It puts workouts that are near in time into one Last.fm request (`worker/scrobble-plan.ts`). It stores only the scrobbles in workout windows.
 6. After each round, the run uses the scrobble density that it saw to plan smaller ranges where necessary.
+7. The run gets the Last.fm top tags of each artist in the scrobbles that has no tags (see [Genres](#genres)).
 
 More information:
 
 - If the Hevy access token expires during the run, the run stops the Hevy phase. It then gets the scrobbles of the cached workouts and sets `hevyIncomplete`.
-- A run stops with the code `too_many_calls` after 2,000 Last.fm calls.
+- A run stops with the code `too_many_calls` after 2,000 Last.fm calls for scrobbles.
+- The genres phase stops after 1,000 `artist.getTopTags` calls. An error in the genres phase does not stop the run. The next sync gets the missing tags.
 - `GET /api/sync/events` sends the progress as server-sent events. Each event is a `SyncSnapshot` (`worker/types.ts`). `worker/sync-events.ts` makes the snapshots from the Workflow events.
 - The Worker sends only snapshots to the browser, never the raw Workflow events.
 - Cloudflare starts a maximum of 8 sync runs at the same time. The other runs wait in a queue, and the UI shows the position of the user in the queue.
@@ -103,8 +105,30 @@ More information:
 The `MaintenanceWorkflow` runs at 17 minutes after each hour:
 
 - It gets the scrobbles again for workouts that ended 1 to 48 hours ago, if the last fetch was less than 1 hour after the workout ended. This adds scrobbles that Last.fm received late.
-- At 03:00 UTC, it deletes scrobbles that no workout uses, and Last.fm profiles and sync runs that are older than 30 days.
+- It gets the top tags of a maximum of 40 artists that have no tags.
+- At 03:00 UTC, it deletes scrobbles that no workout uses, artist tags that no scrobble uses, and Last.fm profiles and sync runs that are older than 30 days.
 - At 03:00 UTC, it also marks active runs that are older than 6 hours as `failed`.
+
+### Genres
+
+Each artist has one genre. The Worker uses the method of the beets `lastgenre` plugin with its default settings (`worker/genres/`):
+
+1. The Worker gets the top tags of the artist (`artist.getTopTags`). It keeps the tags with a weight of 10 or more.
+2. It changes each tag to its standard spelling with the beets aliases (`aliases.ts`).
+3. The genre is the first tag that is in the beets genre list (`genres.txt`). The Worker writes it in title case.
+
+- The `artist_tags` table keeps the tags of each artist for 90 days. All users share the tags.
+- The Worker makes the genre from the tags when it reads the data. Thus, a new `genres.txt` applies without new Last.fm calls.
+- The beets MIT license applies to `genres.txt` and `aliases.ts`. See `worker/genres/NOTICE.md`.
+
+### Analytics
+
+`worker/analytics/` holds the calculations of the Wrapped. The functions are pure: they use the cached workouts from `readWorkouts`, not D1.
+
+- A play is one scrobble during a workout. A scrobble in two workouts with overlapping windows counts one time.
+- The top lists use the number of plays. Last.fm does not give the length of a track.
+- With the same number of plays, the entry with the most recent play is first.
+- The genre list does not count plays of artists that have no genre.
 
 ### Rate limits
 
@@ -160,5 +184,10 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 | `POST /api/sync/continue` | Body `{ continue }`. Gives the decision of the user when the sample has no music. |
 | `POST /api/sync/cancel` | Stops the active run of the user. |
 | `GET /api/workouts` | Returns the cached workouts of the user, with the tracks of each workout. |
+| `GET /api/stats` | Returns the totals and the top 5 genres, artists, and songs of the cached workouts (`StatsResponse`). |
 
 Each error response has the body `{ error: { code, message } }`. The shared types are in `worker/types.ts`. The browser client is in `src/api.ts`.
+
+## License
+
+Heavy Rotation uses the MIT license. See [LICENSE](LICENSE). The genre data from beets also uses the MIT license. See `worker/genres/NOTICE.md`.

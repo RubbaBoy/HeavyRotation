@@ -7,6 +7,7 @@ import {
   continueSync,
   getHevyMe,
   getLastfmMe,
+  getStats,
   getSync,
   getWorkouts,
   HEVY_CALLBACK_ERRORS,
@@ -18,7 +19,9 @@ import {
   watchSync,
   type HevyMeResponse,
   type LastfmMeResponse,
+  type RankedItem,
   type RateLimitScope,
+  type StatsResponse,
   type SyncSnapshot,
   type WaitInfo,
   type WorkoutWithTracks,
@@ -214,6 +217,7 @@ function progressText(s: SyncSnapshot): string {
   if (s.phase === "workouts") return s.total ? `Fetching workouts: page ${s.done} of ${s.total}` : "Checking Hevy for changes…";
   if (s.phase === "check") return "Checking your Last.fm history…";
   if (s.phase === "music") return s.total ? `Fetching music: ${s.done} of ${s.total} workouts` : "Planning the music fetch…";
+  if (s.phase === "genres") return s.total ? `Fetching genres: ${s.done} of ${s.total} artists` : "Finding genres…";
   return "Starting…";
 }
 
@@ -249,7 +253,17 @@ function WorkoutsTable({ workouts }: { workouts: WorkoutWithTracks[] }) {
                 <ol className="tracks">
                   {w.tracks.map((t) => (
                     <li key={`${t.playedAt}-${t.artist}-${t.track}`}>
-                      {t.artist} – {t.track}
+                      <span className="track">
+                        {t.imageUrl ? (
+                          <img className="cover" src={t.imageUrl} alt="" width={34} height={34} loading="lazy" />
+                        ) : (
+                          <span className="cover" />
+                        )}
+                        <span>
+                          {t.artist} – {t.track}
+                        </span>
+                        {t.genre && <span className="genre">{t.genre}</span>}
+                      </span>
                     </li>
                   ))}
                 </ol>
@@ -282,18 +296,90 @@ function WaitPanel({ wait }: { wait: WaitInfo }) {
   );
 }
 
+/* ---------- Stats ---------- */
+
+function TopList({ title, items }: { title: string; items: RankedItem[] }) {
+  return (
+    <div>
+      <h3>{title}</h3>
+      {items.length === 0 ? (
+        <p className="help">No data yet</p>
+      ) : (
+        <ol className="tracks">
+          {items.map((item) => (
+            <li key={item.name}>
+              {item.name} <span className="plays">{plural(item.plays, "play")}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function StatsPanel({ stats }: { stats: StatsResponse }) {
+  const { totals, topGenres, topArtists, topSongs } = stats;
+  return (
+    <div className="stats-panel">
+      <h2>Top of the year</h2>
+      <p className="help">
+        {plural(totals.plays, "play")} in {plural(totals.workoutsWithMusic, "workout")}
+      </p>
+      <div className="stats">
+        <TopList title="Top genres" items={topGenres} />
+        <TopList title="Top artists" items={topArtists} />
+        <div>
+          <h3>Top songs</h3>
+          {topSongs.length === 0 ? (
+            <p className="help">No data yet</p>
+          ) : (
+            <ol className="tracks">
+              {topSongs.map((s) => (
+                <li key={`${s.artist}-${s.name}`}>
+                  <span className="track">
+                    {s.imageUrl ? (
+                      <img className="cover" src={s.imageUrl} alt="" width={34} height={34} loading="lazy" />
+                    ) : (
+                      <span className="cover" />
+                    )}
+                    <span>
+                      {s.name} – {s.artist} <span className="plays">{plural(s.plays, "play")}</span>
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function WorkoutsSection() {
   const [workouts, setWorkouts] = useState<Status<WorkoutWithTracks[]>>({ state: "loading" });
+  const [stats, setStats] = useState<Status<StatsResponse>>({ state: "loading" });
   const [view, setView] = useState<View>({ state: "idle" });
   const stopWatch = useRef<(() => void) | null>(null);
 
+  /** Loads the workouts table and the stats at the same time. */
   const loadTable = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const res = await getWorkouts({ signal });
-      setWorkouts({ state: "ok", data: res.workouts });
-    } catch (err) {
-      if (!isAbort(err)) setWorkouts({ state: "error", message: message(err) });
-    }
+    await Promise.all([
+      getWorkouts({ signal }).then(
+        (res) => setWorkouts({ state: "ok", data: res.workouts }),
+        (err) => {
+          if (!isAbort(err)) setWorkouts({ state: "error", message: message(err) });
+        },
+      ),
+      getStats({ signal }).then(
+        (data) => setStats({ state: "ok", data }),
+        (err) => {
+          if (!isAbort(err)) setStats({ state: "error", message: message(err) });
+        },
+      ),
+    ]);
   }, []);
 
   /** Follows the newest run of the user until it is finished. */
@@ -412,6 +498,9 @@ function WorkoutsSection() {
       {workouts.state === "ok" && <WorkoutsTable workouts={workouts.data} />}
       {workouts.state === "loading" && <p className="help">Loading cached workouts…</p>}
       {workouts.state === "error" && <p className="error">{workouts.message}</p>}
+
+      {stats.state === "ok" && <StatsPanel stats={stats.data} />}
+      {stats.state === "error" && <p className="error">{stats.message}</p>}
     </section>
   );
 }

@@ -2,6 +2,7 @@ import { exports } from "cloudflare:workers";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
+import { computeStats } from "./analytics";
 import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError, rateLimited, requireEnv } from "./errors";
@@ -19,6 +20,7 @@ import {
   type ApiErrorBody,
   type HevyMeResponse,
   type LastfmMeResponse,
+  type StatsResponse,
   type SyncRun,
   type SyncRunResponse,
   type SyncSnapshot,
@@ -379,6 +381,12 @@ app.post("/sync/cancel", async (c) => {
 app.get("/workouts", async (c) => {
   const user = await requireLimitedHevyUser(c);
   return c.json(await readWorkouts(c.env.DB, user.userId, lastfmName(c)));
+});
+
+app.get("/stats", async (c) => {
+  const user = await requireLimitedHevyUser(c);
+  const { workouts } = await readWorkouts(c.env.DB, user.userId, lastfmName(c));
+  return c.json<StatsResponse>(computeStats(workouts));
 });
 
 /* ---------- Errors and unknown routes ---------- */

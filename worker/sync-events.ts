@@ -15,6 +15,7 @@ import type { RateLimitScope, SyncPhase, SyncRun, SyncSnapshot, SyncStatus } fro
  * - "start", "hevy p{page} t{n}", "hevy done": the workouts phase.
  * - "lastfm total t{n}", "sample t{n}": the check phase.
  * - "plan r{round}", "range r{round}.{i} t{n}": the music phase.
+ * - "genre plan r{round}", "genre r{round}.{i} t{n}": the genres phase.
  * - "wait {scope} {step}": a sleep for an upstream gate.
  * - "finish": the end of the run.
  */
@@ -41,6 +42,7 @@ function phaseOf(stepName: string): SyncPhase | null {
   if (stepName.startsWith("hevy ")) return "workouts";
   if (stepName.startsWith("lastfm total") || stepName.startsWith("sample")) return "check";
   if (stepName.startsWith("plan r") || stepName.startsWith("range r")) return "music";
+  if (stepName.startsWith("genre ")) return "genres";
   if (stepName === "finish") return "finish";
   return null;
 }
@@ -114,7 +116,7 @@ export function reduceSyncEvent(s: SyncSnapshot, e: SyncEvent): SyncSnapshot {
 
 function stepCompleted(s: SyncSnapshot, stepName: string, output: unknown): SyncSnapshot {
   const next = withPhase(s, phaseOf(stepName));
-  if (stepName.startsWith("plan r")) {
+  if (stepName.startsWith("plan r") || stepName.startsWith("genre plan r")) {
     const remaining = num((output as { remaining?: unknown } | null)?.remaining);
     return { ...next, total: next.done + remaining };
   }
@@ -129,6 +131,7 @@ function stepCompleted(s: SyncSnapshot, stepName: string, output: unknown): Sync
     return fit === "ok" || fit === "no_gym_music" || fit === "no_scrobbles" ? { ...next, fit } : next;
   }
   if (stepName.startsWith("range r")) return { ...next, done: next.done + num(value.saved) };
+  if (stepName.startsWith("genre r")) return { ...next, done: next.done + num(value.done) };
   return next;
 }
 

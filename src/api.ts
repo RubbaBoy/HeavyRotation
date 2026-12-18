@@ -4,6 +4,7 @@ import type {
   LastfmMeResponse,
   RateLimitScope,
   RetryableCode,
+  StatsResponse,
   SyncRunResponse,
   SyncSnapshot,
   SyncStatus,
@@ -165,6 +166,11 @@ export function logoutLastfm(): Promise<void> {
 /** Gets the cached workouts, with the tracks of each workout. */
 export function getWorkouts(options?: WaitOptions): Promise<WorkoutsResponse> {
   return withWait(() => request("/api/workouts", { signal: options?.signal }), options);
+}
+
+/** Gets the totals and the top lists of the cached workouts (see worker/analytics). */
+export function getStats(options?: WaitOptions): Promise<StatsResponse> {
+  return withWait(() => request("/api/stats", { signal: options?.signal }), options);
 }
 
 /* ---------- Sync ---------- */

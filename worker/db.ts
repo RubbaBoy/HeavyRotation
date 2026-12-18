@@ -4,7 +4,7 @@
  * Rules:
  * - Use prepared statements with `.bind()` for each query. Do not put values into SQL text.
  * - Write only data that the Worker got from Hevy or Last.fm. Do not write values from the request body.
- * - Store only the fields that the app shows. Cut each string to MAX_TEXT characters.
+ * - Store only the fields that the app shows or derives values from. Cut each string to MAX_TEXT characters.
  *
  * Times are Unix seconds. Last.fm usernames are lowercase.
  */
@@ -24,8 +24,10 @@ const SCHEMA = [
     artist TEXT NOT NULL,
     track TEXT NOT NULL,
     album TEXT,
+    image_url TEXT,
     PRIMARY KEY (lastfm_user, played_at, artist, track)
   )`,
+  `CREATE INDEX IF NOT EXISTS scrobbles_artist ON scrobbles (artist)`,
   `CREATE TABLE IF NOT EXISTS scrobble_windows (
     workout_id TEXT NOT NULL,
     lastfm_user TEXT NOT NULL,
@@ -60,7 +62,18 @@ const SCHEMA = [
     year_total INTEGER NOT NULL,
     checked_at INTEGER NOT NULL
   )`,
+  // The Last.fm top tags of each artist, for all users. The genre comes from the tags (see worker/genres).
+  // `artist` is the name exactly as in `scrobbles.artist`. `tags` is a JSON array of lowercase tag names,
+  // highest weight first, with a weight of 10 or more. It is [] if Last.fm has no such tags or does not know the artist.
+  `CREATE TABLE IF NOT EXISTS artist_tags (
+    artist TEXT PRIMARY KEY,
+    tags TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+  )`,
 ];
+
+/** Columns that the SCHEMA tables have, but that a database from an older schema does not have. */
+const ADDED_COLUMNS = [{ table: "scrobbles", column: "image_url", type: "TEXT" }];
 
 export const MAX_TEXT = 300;
 
@@ -71,10 +84,25 @@ export function clip(value: string): string {
 
 let ready: Promise<void> | null = null;
 
-/** Creates the tables if they do not exist. It runs one time in each isolate. If it fails, the next call tries again. */
+/** Adds the ADDED_COLUMNS that a table does not have. Two isolates can add the same column at the same time, so a duplicate column is not an error. */
+async function addColumns(db: D1Database): Promise<void> {
+  for (const { table, column, type } of ADDED_COLUMNS) {
+    const { results } = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+    if (results.some((c) => c.name === column)) continue;
+    try {
+      await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
+    } catch (err) {
+      if (!String(err).includes("duplicate column name")) throw err;
+    }
+  }
+}
+
+/** Creates the tables and columns if they do not exist. It runs one time in each isolate. If it fails, the next call tries again. */
 export function ensureSchema(db: D1Database): Promise<void> {
   if (!ready) {
-    ready = db.batch(SCHEMA.map((sql) => db.prepare(sql))).then(() => undefined);
+    ready = db
+      .batch(SCHEMA.map((sql) => db.prepare(sql)))
+      .then(() => addColumns(db));
     ready.catch(() => {
       ready = null;
     });

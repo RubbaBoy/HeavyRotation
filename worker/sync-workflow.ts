@@ -12,7 +12,9 @@ import {
 } from "./scrobble-plan";
 import { unseal } from "./session";
 import {
+  artistsNeedingTags,
   countScrobbles,
+  fetchArtistTags,
   fetchContext,
   fetchPage,
   fetchRange,
@@ -33,7 +35,8 @@ import type { LastfmFit, RateLimitScope, RetryableCode } from "./types";
 import { gated } from "./upstream-gate";
 
 /**
- * The sync of one user: all Hevy workouts since the start of the year, then the Last.fm scrobbles in each workout.
+ * The sync of one user: all Hevy workouts since the start of the year, then the Last.fm scrobbles in each workout,
+ * then the Last.fm top tags of each artist in the scrobbles.
  *
  * `POST /api/sync` starts one instance for each run. The run continues if the user closes the page.
  * - Each step writes its data to D1 before it ends. A step that runs again writes the same data.
@@ -74,6 +77,14 @@ const MAX_ROUNDS = 50;
 const LASTFM_CONCURRENCY = 3;
 /** A safety limit for the Last.fm calls of one run. */
 const MAX_LASTFM_CALLS = 2000;
+/** The maximum number of artists that one plan of the genres phase counts. */
+const GENRE_PLAN_LIMIT = 1000;
+/** The number of artists in one round of the genres phase. */
+const GENRE_ROUND_ARTISTS = 24;
+/** The number of artists in one step of the genres phase. */
+const GENRE_STEP_ARTISTS = 8;
+/** The limit for the `artist.getTopTags` calls of one run. At the limit, the genres phase stops, and the next sync continues it. */
+const MAX_TAG_CALLS = 1000;
 /** The maximum number of waits for a gate in one step, before the run stops. */
 const MAX_GATE_TRIES = 30;
 
@@ -282,6 +293,44 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
         if (calls > MAX_LASTFM_CALLS) throw new SyncError("too_many_calls");
       }
     }
+
+    try {
+      await this.genres(step, hevyUserId, lastfmName);
+    } catch (err) {
+      // The genres are not necessary for the scrobbles. The next sync gets the tags that are missing.
+      console.warn("Genres phase stopped", err instanceof SyncError ? err.code : "internal_error");
+    }
     return { status: "done", fit: sample.fit, hevyIncomplete };
+  }
+
+  /** The genres phase: the top tags of each artist in the windows of the user that has no tags. All users share the tags (see worker/genres). */
+  private async genres(step: WorkflowStep, hevyUserId: string, lastfmName: string): Promise<void> {
+    const db = this.env.DB;
+    const lastfmUser = lastfmName.toLowerCase();
+    let tagCalls = 0;
+    for (let round = 1; tagCalls < MAX_TAG_CALLS; round++) {
+      const plan = await step.do(`genre plan r${round}`, async () => {
+        const artists = await artistsNeedingTags(db, hevyUserId, lastfmUser, GENRE_PLAN_LIMIT);
+        const next = artists.slice(0, GENRE_ROUND_ARTISTS);
+        const chunks: string[][] = [];
+        for (let i = 0; i < next.length; i += GENRE_STEP_ARTISTS) chunks.push(next.slice(i, i + GENRE_STEP_ARTISTS));
+        return { remaining: artists.length, chunks };
+      });
+      if (plan.remaining === 0) break;
+
+      for (let g = 0; g < plan.chunks.length; g += LASTFM_CONCURRENCY) {
+        const group = plan.chunks.slice(g, g + LASTFM_CONCURRENCY);
+        const results = await Promise.all(
+          group.map((artists, j) =>
+            this.gatedStep(step, `genre r${round}.${g + j}`, async () => {
+              const ctx = fetchContext(this.env, lastfmName);
+              const done = await fetchArtistTags(ctx, artists);
+              return { done, calls: ctx.calls };
+            }),
+          ),
+        );
+        for (const res of results) tagCalls += res.calls;
+      }
+    }
   }
 }

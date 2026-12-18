@@ -1,4 +1,5 @@
 import { ApiError, isTransientFetchError, upstreamUnavailable } from "./errors";
+import { MIN_TAG_WEIGHT } from "./genres/resolve";
 import type { LastfmUserResponse } from "./types";
 
 /**
@@ -90,11 +91,38 @@ export async function getLastfmUser(apiKey: string | undefined, username: string
   };
 }
 
+interface LastfmImage {
+  size: string;
+  "#text": string;
+}
+
+/** Last.fm sends this image when it has no album art. */
+const PLACEHOLDER_IMAGE = "2a96cbd8b46e442fc41c2b86b821562f";
+/** The hosts of the Last.fm images. */
+const IMAGE_HOSTS = new Set(["lastfm-img.freetls.fastly.net", "lastfm.freetls.fastly.net"]);
+
+/**
+ * Returns the URL of the album art (300 pixels, or 174 pixels if Last.fm has no larger size).
+ * Returns null for the placeholder image, and for a URL that is not HTTPS on a Last.fm image host.
+ */
+export function albumArtUrl(images: LastfmImage[] | undefined): string | null {
+  const url = images?.find((i) => i.size === "extralarge")?.["#text"] || images?.find((i) => i.size === "large")?.["#text"];
+  if (!url || url.includes(PLACEHOLDER_IMAGE)) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && IMAGE_HOSTS.has(parsed.hostname) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One entry of `user.getRecentTracks`. A "now playing" entry has `@attr.nowplaying` and no `date`. */
 interface RecentTrackRaw {
   name: string;
   artist: { "#text": string };
   album?: { "#text": string };
+  /** The album art in 4 sizes: small, medium, large, and extralarge. */
+  image?: LastfmImage[];
   date?: { uts: string };
   "@attr"?: { nowplaying?: string };
 }
@@ -113,6 +141,8 @@ export interface Scrobble {
   artist: string;
   track: string;
   album: string | null;
+  /** The URL of the album art, or null. */
+  imageUrl: string | null;
 }
 
 export interface RecentTracksPage {
@@ -136,6 +166,7 @@ export function parseRecentTracks(raw: RecentTracksRaw): RecentTracksPage {
       artist: t.artist?.["#text"] ?? "",
       track: t.name ?? "",
       album: t.album?.["#text"] || null,
+      imageUrl: albumArtUrl(t.image),
     });
   }
   const attr = raw.recenttracks["@attr"];
@@ -162,4 +193,38 @@ export async function getRecentTracks(
     limit: String(limit),
   });
   return parseRecentTracks(raw);
+}
+
+/** The raw payload of `artist.getTopTags`. With one tag, Last.fm can return an object in place of an array. */
+export interface TopTagsRaw {
+  toptags?: { tag?: TopTagRaw | TopTagRaw[] };
+}
+
+interface TopTagRaw {
+  name: string;
+  /** The weight of the tag. The top tag has 100. */
+  count: number | string;
+}
+
+/** Converts a raw `artist.getTopTags` payload to the lowercase names of the tags with a weight of MIN_TAG_WEIGHT or more. */
+export function parseTopTags(raw: TopTagsRaw): string[] {
+  const list = raw.toptags?.tag;
+  const tags = Array.isArray(list) ? list : list ? [list] : [];
+  return tags
+    .filter((t) => typeof t.name === "string" && t.name.trim() && Number(t.count) >= MIN_TAG_WEIGHT)
+    .map((t) => t.name.trim().toLowerCase());
+}
+
+/**
+ * Gets the top tags of an artist. Last.fm sorts the tags from the highest weight to the lowest.
+ * Returns an empty list if Last.fm does not know the artist (error 6).
+ */
+export async function getArtistTopTags(apiKey: string | undefined, artist: string): Promise<string[]> {
+  try {
+    const raw = await lastfmCall<TopTagsRaw>(apiKey, "artist.gettoptags", { artist, autocorrect: "1" });
+    return parseTopTags(raw);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "user_not_found") return [];
+    throw err;
+  }
 }

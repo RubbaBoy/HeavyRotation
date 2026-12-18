@@ -66,7 +66,7 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
     - Ask only for the necessary scopes.
     - Keep secrets out of client code and out of logs.
     - Do not imply that Hevy endorses the app.
-- **Music:** Last.fm only. The recent-tracks history has pages, and each scrobble has a timestamp. "Now playing" entries have no timestamp, so the app ignores them. Last.fm does not supply genres directly. The app gets genres from artist and track tags. This method needs validation.
+- **Music:** Last.fm only. The recent-tracks history has pages, and each scrobble has a timestamp. "Now playing" entries have no timestamp, so the app ignores them. Last.fm does not supply genres directly. The app gives one genre to each artist from the Last.fm top tags of the artist. It uses the method and the genre list of the beets `lastgenre` plugin with its default settings. For example, Knocked Loose is "Metalcore" and MARiMARi is "J-Pop".
 - **Matching:** a scrobble counts for a workout if its timestamp is in the start–end window of the workout. A window is a maximum of 4 hours long.
 - **Time window:** one calendar year.
 - **Data handling:** the Worker uses Hevy credentials to get data. It does not keep credentials beyond one sync run.
@@ -75,7 +75,7 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
   - Cloudflare keeps the state of a sync run, with the encrypted token, for a maximum of 1 day. When a user disconnects Hevy, the Worker deletes the sync runs of that user.
   - D1 holds no credentials. The refresh token is only in the cookie.
   - The Last.fm username is in an HttpOnly cookie.
-  - Cloudflare D1 caches only the necessary data. For each workout, it keeps the ID, the title, and the times. For each scrobble, it keeps the time, the artist, the track, and the album. It also caches the computed Wrapped. Thus, a share link can open the Wrapped again.
+  - Cloudflare D1 caches only the necessary data. For each workout, it keeps the ID, the title, and the times. For each scrobble, it keeps the time, the artist, the track, the album, and the URL of the album art. For each artist, it keeps the Last.fm top tags, for all users. It also caches the computed Wrapped. Thus, a share link can open the Wrapped again.
   - The Worker gets the scrobbles for time ranges that can contain more than one workout. It stores only the scrobbles in workout windows. It discards all other scrobbles.
   - When a user disconnects Hevy, the Worker deletes the cached workouts of that user.
   - Each hour, the Worker gets the scrobbles again for recent workouts, because Last.fm can receive scrobbles late.
@@ -86,7 +86,6 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
   - The cache retention period.
   - If share links are public by default.
   - The matching tolerance (padding before and after a workout).
-  - The genre taxonomy.
   - Proof of Last.fm account ownership (Last.fm web authentication). Without it, a user can enter any public Last.fm username.
 
 ## Brand Commitments

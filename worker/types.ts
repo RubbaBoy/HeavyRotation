@@ -109,7 +109,7 @@ export interface SyncRunResponse {
 }
 
 /** The part of the sync that a run does now. */
-export type SyncPhase = "start" | "workouts" | "check" | "music" | "finish";
+export type SyncPhase = "start" | "workouts" | "check" | "music" | "genres" | "finish";
 
 /** A wait of a sync run for a rate limit or for a temporary upstream error. */
 export interface SyncWait {
@@ -123,9 +123,12 @@ export interface SyncWait {
 export interface SyncSnapshot {
   status: SyncStatus;
   phase: SyncPhase;
-  /** Workouts: the Hevy pages that are done. Music: the workouts that are done. */
+  /** Workouts: the Hevy pages that are done. Music: the workouts that are done. Genres: the artists that are done. */
   done: number;
-  /** Workouts: the number of Hevy pages. Music: the number of workouts in the scrobble sync. 0 if not known yet. */
+  /**
+   * Workouts: the number of Hevy pages. Music: the number of workouts in the scrobble sync.
+   * Genres: the number of artists that need tags. 0 if not known yet.
+   */
   total: number;
   wait: SyncWait | null;
   fit: LastfmFit | null;
@@ -142,6 +145,10 @@ export interface Track {
   artist: string;
   track: string;
   album: string | null;
+  /** The URL of the album art on a Last.fm image host, or null. */
+  imageUrl: string | null;
+  /** The genre of the artist (see worker/genres), or null if the artist has no tags yet or no tag is a genre. */
+  genre: string | null;
 }
 
 export interface WorkoutWithTracks {
@@ -154,6 +161,35 @@ export interface WorkoutWithTracks {
   /** True if the Worker fetched the scrobbles of this workout for the connected Last.fm user. */
   tracksFetched: boolean;
   tracks: Track[];
+}
+
+/** One entry of a top list. */
+export interface RankedItem {
+  name: string;
+  /** The number of plays during workouts. */
+  plays: number;
+  /** The time of the most recent play, in Unix seconds. */
+  lastPlayedAt: number;
+}
+
+/** One entry of the top songs. The fields come from the most recent play of the song. */
+export interface RankedSong extends RankedItem {
+  artist: string;
+  imageUrl: string | null;
+  genre: string | null;
+}
+
+/** The response of `GET /api/stats`. The data is the cached workouts of the year. */
+export interface StatsResponse {
+  totals: {
+    /** The number of plays during workouts. */
+    plays: number;
+    /** The number of workouts with one or more plays. */
+    workoutsWithMusic: number;
+  };
+  topGenres: RankedItem[];
+  topArtists: RankedItem[];
+  topSongs: RankedSong[];
 }
 
 /** The response of `GET /api/workouts`. The workouts are in order from newest to oldest. */

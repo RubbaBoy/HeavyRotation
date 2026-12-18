@@ -1,6 +1,8 @@
-import { clip, ensureSchema, nowSeconds } from "./db";
+import { clip, ensureSchema, MAX_TEXT, nowSeconds } from "./db";
+import { ApiError } from "./errors";
+import { artistGenre } from "./genres";
 import type { HevyWorkoutEvent } from "./hevy";
-import { getRecentTracks, type RecentTracksPage, type Scrobble } from "./lastfm";
+import { getArtistTopTags, getRecentTracks, type RecentTracksPage, type Scrobble } from "./lastfm";
 import {
   clipWindow,
   matchScrobbles,
@@ -181,8 +183,18 @@ async function saveWindows(db: D1Database, lastfmUser: string, workouts: PlanWor
     for (const s of matched.get(w.id) ?? []) {
       statements.push(
         db
-          .prepare("INSERT OR IGNORE INTO scrobbles (lastfm_user, played_at, artist, track, album) VALUES (?, ?, ?, ?, ?)")
-          .bind(lastfmUser, s.playedAt, clip(s.artist), clip(s.track), s.album ? clip(s.album) : null),
+          .prepare(
+            "INSERT OR IGNORE INTO scrobbles (lastfm_user, played_at, artist, track, album, image_url) VALUES (?, ?, ?, ?, ?, ?)",
+          )
+          .bind(
+            lastfmUser,
+            s.playedAt,
+            clip(s.artist),
+            clip(s.track),
+            s.album ? clip(s.album) : null,
+            // A cut URL does not work, so a URL that is too long is not stored.
+            s.imageUrl && s.imageUrl.length <= MAX_TEXT ? s.imageUrl : null,
+          ),
       );
     }
     statements.push(
@@ -287,6 +299,105 @@ export async function fetchRange(ctx: FetchContext, range: FetchRange): Promise<
   return { saved: range.workouts.length, seen: first.total, span, matched };
 }
 
+/* ---------- Artist tags ---------- */
+
+/** The Worker gets the tags of an artist again after this number of seconds. */
+export const TAG_TTL = 90 * 24 * 60 * 60;
+/** After an error that is specific to an artist, the Worker tries the artist again after this number of seconds. */
+const TAG_ERROR_RETRY = 24 * 60 * 60;
+
+/**
+ * Returns artists in the fetched windows of the user that have no tags, or tags older than TAG_TTL.
+ * Artists with no tags come first.
+ */
+export async function artistsNeedingTags(
+  db: D1Database,
+  hevyUserId: string,
+  lastfmUser: string,
+  limit: number,
+): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT s.artist, a.fetched_at
+       FROM scrobble_windows sw
+       JOIN workouts w ON w.id = sw.workout_id
+       JOIN scrobbles s ON s.lastfm_user = sw.lastfm_user AND s.played_at BETWEEN sw.start_time AND sw.end_time
+       LEFT JOIN artist_tags a ON a.artist = s.artist
+       WHERE sw.lastfm_user = ?1 AND w.hevy_user_id = ?2 AND s.artist != ''
+         AND (a.artist IS NULL OR a.fetched_at < ?3)
+       ORDER BY a.fetched_at IS NOT NULL, s.artist LIMIT ?4`,
+    )
+    .bind(lastfmUser, hevyUserId, nowSeconds() - TAG_TTL, limit)
+    .all<{ artist: string }>();
+  return results.map((r) => r.artist);
+}
+
+/** Returns artists of any user that have no tags. The maintenance Workflow uses it. */
+export async function artistsMissingTags(db: D1Database, limit: number): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT s.artist FROM scrobbles s
+       WHERE s.artist != '' AND NOT EXISTS (SELECT 1 FROM artist_tags a WHERE a.artist = s.artist)
+       LIMIT ?`,
+    )
+    .bind(limit)
+    .all<{ artist: string }>();
+  return results.map((r) => r.artist);
+}
+
+/**
+ * Gets the top tags of each artist through the Last.fm gate, and saves them. Throws `GateWait` if the gate has no slot soon.
+ * It skips artists that have tags newer than TAG_TTL, so a step can run again without new calls for the artists that are done.
+ * Returns the number of artists that are done.
+ */
+export async function fetchArtistTags(ctx: FetchContext, artists: string[]): Promise<number> {
+  const db = ctx.env.DB;
+  const fresh = new Set<string>();
+  for (let i = 0; i < artists.length; i += 50) {
+    const chunk = artists.slice(i, i + 50);
+    const { results } = await db
+      .prepare(`SELECT artist FROM artist_tags WHERE fetched_at >= ? AND artist IN (${chunk.map(() => "?").join(", ")})`)
+      .bind(nowSeconds() - TAG_TTL, ...chunk)
+      .all<{ artist: string }>();
+    for (const r of results) fresh.add(r.artist);
+  }
+  for (const artist of artists) {
+    if (fresh.has(artist)) continue;
+    ctx.calls++;
+    let fetchedAt = nowSeconds();
+    let tags: string[];
+    try {
+      const result = await gated("lastfm", () => getArtistTopTags(ctx.env.LASTFM_API_KEY, artist));
+      if (!result.ok) throw new GateWait(result);
+      tags = result.value.slice(0, 20).map(clip);
+    } catch (err) {
+      // Last.fm rejected the request for this artist. Save no tags, and mark the row so that the artist gets a new try after TAG_ERROR_RETRY.
+      if (!(err instanceof ApiError && err.code === "upstream_error")) throw err;
+      tags = [];
+      fetchedAt = fetchedAt - TAG_TTL + TAG_ERROR_RETRY;
+    }
+    await db
+      .prepare(
+        `INSERT INTO artist_tags (artist, tags, fetched_at) VALUES (?, ?, ?)
+         ON CONFLICT (artist) DO UPDATE SET tags = excluded.tags, fetched_at = excluded.fetched_at`,
+      )
+      .bind(artist, JSON.stringify(tags), fetchedAt)
+      .run();
+  }
+  return artists.length;
+}
+
+/** Converts the stored tags of an artist to a genre. Returns null if the artist has no tags yet or no tag is a genre. */
+function genreFromTags(json: string | null): string | null {
+  if (!json) return null;
+  try {
+    const tags: unknown = JSON.parse(json);
+    return Array.isArray(tags) ? artistGenre(tags.filter((t): t is string => typeof t === "string")) : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ProfileRow {
   year_total: number;
   checked_at: number;
@@ -342,15 +453,18 @@ export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmNam
         .bind(lastfmUser, hevyUserId),
       db
         .prepare(
-          `SELECT sw.workout_id, s.played_at, s.artist, s.track, s.album
+          `SELECT sw.workout_id, s.played_at, s.artist, s.track, s.album, s.image_url, a.tags
            FROM scrobble_windows sw
            JOIN workouts w ON w.id = sw.workout_id
            JOIN scrobbles s ON s.lastfm_user = sw.lastfm_user AND s.played_at BETWEEN sw.start_time AND sw.end_time
+           LEFT JOIN artist_tags a ON a.artist = s.artist
            WHERE sw.lastfm_user = ? AND w.hevy_user_id = ?
            ORDER BY s.played_at`,
         )
         .bind(lastfmUser, hevyUserId),
     ]);
+    /** The genre of each artist. The tags of an artist are the same in each row, so the conversion runs one time for each artist. */
+    const genres = new Map<string, string | null>();
     for (const row of windows.results as { workout_id: string }[]) {
       const w = workouts.get(row.workout_id);
       if (w) w.tracksFetched = true;
@@ -361,8 +475,22 @@ export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmNam
       artist: string;
       track: string;
       album: string | null;
+      image_url: string | null;
+      tags: string | null;
     }[]) {
-      const track: Track = { playedAt: row.played_at, artist: row.artist, track: row.track, album: row.album };
+      let genre = genres.get(row.artist);
+      if (genre === undefined) {
+        genre = genreFromTags(row.tags);
+        genres.set(row.artist, genre);
+      }
+      const track: Track = {
+        playedAt: row.played_at,
+        artist: row.artist,
+        track: row.track,
+        album: row.album,
+        imageUrl: row.image_url,
+        genre,
+      };
       workouts.get(row.workout_id)?.tracks.push(track);
     }
   }
