@@ -1,0 +1,13 @@
+# Copy this file to .dev.vars for local development. Git ignores .dev.vars.
+
+# The Hevy OAuth app: https://developers.hevy.com/apps
+#   Scope: read-workout
+#   Redirect URIs: http://localhost:5173/api/hevy/callback and <production URL>/api/hevy/callback
+HEVY_CLIENT_ID=
+HEVY_CLIENT_SECRET=
+
+# A random string that encrypts the session cookie. To make one, use: openssl rand -base64 32
+SESSION_SECRET=
+
+# The Last.fm API key: https://www.last.fm/api/account/create
+LASTFM_API_KEY=
