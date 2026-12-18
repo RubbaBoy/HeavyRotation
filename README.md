@@ -129,6 +129,9 @@ Each artist has one genre. The Worker uses the method of the beets `lastgenre` p
 - The top lists use the number of plays. Last.fm does not give the length of a track.
 - With the same number of plays, the entry with the most recent play is first.
 - The genre list does not count plays of artists that have no genre.
+- A workout type is all workouts with the same title. The comparison ignores case and spaces at the start and the end.
+- The list of workout types (`by-workout.ts`) shows the type with the most workouts first.
+- The genre trend (`trends.ts`) counts the plays of each genre in each week or month. Weeks start on Monday. All buckets use UTC.
 
 ### Rate limits
 
@@ -185,6 +188,8 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 | `POST /api/sync/cancel` | Stops the active run of the user. |
 | `GET /api/workouts` | Returns the cached workouts of the user, with the tracks of each workout. |
 | `GET /api/stats` | Returns the totals and the top 5 genres, artists, and songs of the cached workouts (`StatsResponse`). |
+| `GET /api/stats/workouts` | Returns the top 5 artists of each workout type, with the most frequent type first (`WorkoutArtistsResponse`). |
+| `GET /api/trends/genres` | Query `bucket` (`week` or `month`, default `month`), `top` (1 to 10, default 5), and `genres` (1 to 10 names, separated by commas). Returns the plays of each genre in each bucket (`GenreTrendResponse`). |
 
 Each error response has the body `{ error: { code, message } }`. The shared types are in `worker/types.ts`. The browser client is in `src/api.ts`.
 

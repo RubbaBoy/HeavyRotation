@@ -30,6 +30,9 @@
   --hub-steel: #bfc3c6;
   --groove: rgb(0 0 0 / 0.14);
   --plate-edge: rgb(0 0 0 / 0.28);
+  --bar-steel: #9a9da0;
+  --bar-collar: #5c5f62;
+  --other: #a9a59d;
 
   --plate-red: #d7263d;
   --plate-blue: #1d4ed8;
@@ -743,6 +746,96 @@ button {
   justify-content: space-between;
 }
 
+
+/* ---------- Workout type card ---------- */
+
+.loaded-bar {
+  display: block;
+  width: 100%;
+  max-height: 13rem;
+  margin-block: auto;
+}
+
+/* ---------- Genre timeline ---------- */
+
+.card-body--tight {
+  gap: 0.75rem;
+}
+.timeline {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+.timeline__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.9rem;
+  font-weight: 800;
+  font-stretch: 75%;
+  font-size: 0.875rem;
+  text-transform: uppercase;
+}
+.timeline__legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.legend__chip--other {
+  background: var(--other);
+}
+.timeline__rows {
+  display: grid;
+  gap: 2px;
+}
+.timeline__row {
+  display: grid;
+  grid-template-columns: 3.1rem 1fr 3rem;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.2rem 0.25rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.timeline__row.is-selected {
+  background: rgb(20 20 20 / 0.08);
+}
+.timeline__label {
+  font-weight: 800;
+  font-stretch: 75%;
+  font-size: 0.8125rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.timeline__track {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  align-items: stretch;
+}
+.timeline__seg {
+  flex: none;
+  min-width: 3px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1.5px var(--plate-edge);
+}
+.timeline__seg--other {
+  background: var(--other);
+}
+.timeline__total {
+  font-weight: 800;
+  font-size: 0.8125rem;
+  text-align: right;
+}
+.timeline__detail {
+  min-height: 2.6em;
+  font-weight: 700;
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .card,

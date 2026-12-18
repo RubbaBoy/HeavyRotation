@@ -3,6 +3,8 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { computeStats } from "./analytics";
+import { computeWorkoutArtists } from "./analytics/by-workout";
+import { computeGenreTrend } from "./analytics/trends";
 import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError, rateLimited, requireEnv } from "./errors";
@@ -20,12 +22,15 @@ import {
   type ApiErrorBody,
   type HevyMeResponse,
   type LastfmMeResponse,
+  type GenreTrendResponse,
   type StatsResponse,
   type SyncRun,
   type SyncRunResponse,
   type SyncSnapshot,
+  type WorkoutArtistsResponse,
 } from "./types";
 import { gated } from "./upstream-gate";
+import { YEAR_START } from "./scrobble-plan";
 
 export { MaintenanceWorkflow } from "./maintenance-workflow";
 export { SyncWorkflow } from "./sync-workflow";
@@ -387,6 +392,39 @@ app.get("/stats", async (c) => {
   const user = await requireLimitedHevyUser(c);
   const { workouts } = await readWorkouts(c.env.DB, user.userId, lastfmName(c));
   return c.json<StatsResponse>(computeStats(workouts));
+});
+
+app.get("/stats/workouts", async (c) => {
+  const user = await requireLimitedHevyUser(c);
+  const { workouts } = await readWorkouts(c.env.DB, user.userId, lastfmName(c));
+  return c.json<WorkoutArtistsResponse>({ workouts: computeWorkoutArtists(workouts) });
+});
+
+/** The maximum number of genres in a trend series. */
+const MAX_TREND_GENRES = 10;
+
+app.get("/trends/genres", async (c) => {
+  const { bucket = "month", top = "5", genres } = c.req.query();
+  if (bucket !== "month" && bucket !== "week") {
+    throw new ApiError("invalid_request", 400, "bucket must be week or month.");
+  }
+  const topCount = Number(top);
+  if (!Number.isInteger(topCount) || topCount < 1 || topCount > MAX_TREND_GENRES) {
+    throw new ApiError("invalid_request", 400, `top must be a whole number from 1 to ${MAX_TREND_GENRES}.`);
+  }
+  const names = genres
+    ?.split(",")
+    .map((g) => g.trim())
+    .filter((g) => g.length > 0);
+  if (names && (names.length === 0 || names.length > MAX_TREND_GENRES || names.some((g) => g.length > 100))) {
+    throw new ApiError("invalid_request", 400, `genres must have 1 to ${MAX_TREND_GENRES} names.`);
+  }
+
+  const user = await requireLimitedHevyUser(c);
+  const { workouts } = await readWorkouts(c.env.DB, user.userId, lastfmName(c));
+  return c.json<GenreTrendResponse>(
+    computeGenreTrend(workouts, { bucket, top: topCount, genres: names, from: YEAR_START, now: nowSeconds() }),
+  );
 });
 
 /* ---------- Errors and unknown routes ---------- */

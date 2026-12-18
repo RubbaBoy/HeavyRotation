@@ -1,11 +1,18 @@
 // The story deck. The user swipes the top card away, taps the left or right edge, or uses the arrow keys.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import type { RankedItem, RankedSong, StatsResponse } from "../api";
+import type { GenreTrendResponse, RankedItem, RankedSong, StatsResponse, WorkoutArtists } from "../api";
+import GenreTimeline from "../components/GenreTimeline";
+import LoadedBar from "../components/LoadedBar";
 import PlateStack from "../components/PlateStack";
 import { plateFor, plural } from "../plates";
+import { longPointLabel } from "../trend-format";
 
 interface DeckProps {
   stats: StatsResponse;
+  /** The top artists of each workout type. Null if the request failed: the deck then has no workout cards. */
+  workoutArtists: WorkoutArtists[] | null;
+  /** The monthly genre trend. Null if the request failed: the deck then has no trend card. */
+  trend: GenreTrendResponse | null;
   year: number;
   /** The zero-based card to show first. */
   initialCard?: number;
@@ -46,10 +53,26 @@ function RunnerUps({ items }: { items: { key: string; rank: number; main: string
 
 const artistRows = (items: RankedItem[]) =>
   items.slice(1).map((a, i) => ({ key: a.name, rank: i + 1, main: a.name, plays: a.plays }));
+/** The number of workout types that get a card. */
+const WORKOUT_CARDS = 3;
+
+const allArtistRows = (items: RankedItem[]) =>
+  items.map((a, i) => ({ key: a.name, rank: i, main: a.name, plays: a.plays }));
+
+/** The month in which the top genre had the most plays, or null. */
+function peakOf(trend: GenreTrendResponse) {
+  if (trend.genres.length === 0) return null;
+  let best = -1;
+  trend.points.forEach((p, i) => {
+    if ((p.counts[0] ?? 0) > 0 && (best < 0 || p.counts[0] > trend.points[best].counts[0])) best = i;
+  });
+  return best < 0 ? null : { genre: trend.genres[0], point: trend.points[best] };
+}
+
 const songRows = (items: RankedSong[]) =>
   items.slice(1).map((s, i) => ({ key: `${s.artist}-${s.name}`, rank: i + 1, main: s.name, sub: s.artist, plays: s.plays }));
 
-function buildCards({ stats, year, onSyncAgain, onDisconnect, restart }: DeckProps & { restart: () => void }): CardDef[] {
+function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconnect, restart }: DeckProps & { restart: () => void }): CardDef[] {
   const { totals, topGenres, topArtists, topSongs } = stats;
   const cards: CardDef[] = [];
 
@@ -140,6 +163,25 @@ function buildCards({ stats, year, onSyncAgain, onDisconnect, restart }: DeckPro
     });
   }
 
+  const peak = trend ? peakOf(trend) : null;
+  if (trend && peak && trend.points.some((p) => p.total > 0)) {
+    cards.push({
+      id: "trend",
+      title: `Genres by month. ${peak.genre} peaked in ${longPointLabel(peak.point, trend.bucket)}`,
+      ground: "var(--steel)",
+      ink: "var(--ink)",
+      body: (
+        <div className="card-body card-body--tight">
+          <h2 className="display display--small">
+            {peak.genre} peaked in {longPointLabel(peak.point, trend.bucket)}
+          </h2>
+          <p className="card-lede">Each month of the year, loaded with the genres you trained to. Tap a month for its numbers.</p>
+          <GenreTimeline trend={trend} />
+        </div>
+      ),
+    });
+  }
+
   if (topArtists.length > 0) {
     const top = topArtists[0];
     cards.push({
@@ -191,6 +233,30 @@ function buildCards({ stats, year, onSyncAgain, onDisconnect, restart }: DeckPro
             {top.artist}. Your most played song: <span className="num">{plural(top.plays, "play")}</span>.
           </p>
           <RunnerUps items={songRows(topSongs)} />
+        </div>
+      ),
+    });
+  }
+
+  for (const w of (workoutArtists ?? []).slice(0, WORKOUT_CARDS)) {
+    const top = w.topArtists[0];
+    if (!top) continue;
+    cards.push({
+      id: `workout-${w.title}`,
+      title: `${w.title}: top artist ${top.name}`,
+      ground: "var(--ink)",
+      ink: "var(--steel)",
+      body: (
+        <div className="card-body">
+          <h2 className="display display--name">{w.title}</h2>
+          <p className="card-lede">
+            {plural(w.workouts, "session")}, {plural(w.plays, "song")}. {top.name} carried the bar.
+          </p>
+          <LoadedBar
+            plays={w.topArtists.map((a) => a.plays)}
+            label={`A bar loaded with ${w.topArtists.length} plates, one for each top artist of ${w.title}.`}
+          />
+          <RunnerUps items={allArtistRows(w.topArtists)} />
         </div>
       ),
     });

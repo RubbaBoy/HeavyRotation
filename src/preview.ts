@@ -1,5 +1,5 @@
 // Sample data for design previews in development only. Open the app with `?preview=deck` or `?preview=sync`.
-import type { StatsResponse, SyncSnapshot } from "./api";
+import type { GenreTrendResponse, StatsResponse, SyncSnapshot, WorkoutArtists } from "./api";
 
 export const SAMPLE_STATS: StatsResponse = {
   totals: { plays: 3480, workoutsWithMusic: 214 },
@@ -49,3 +49,67 @@ export function previewCard(): number {
   if (!import.meta.env.DEV) return 0;
   return Math.max(0, Number(new URLSearchParams(window.location.search).get("card")) || 0);
 }
+
+export const SAMPLE_WORKOUT_ARTISTS: WorkoutArtists[] = [
+  {
+    title: "Push Day",
+    workouts: 64,
+    workoutsWithMusic: 61,
+    plays: 1104,
+    lastWorkoutAt: 0,
+    topArtists: [
+      { name: "Sample Artist One", plays: 88, lastPlayedAt: 0 },
+      { name: "The Second Sample", plays: 61, lastPlayedAt: 0 },
+      { name: "Third Example Band", plays: 47, lastPlayedAt: 0 },
+      { name: "Fourth", plays: 30, lastPlayedAt: 0 },
+      { name: "A Fifth Sample Act", plays: 22, lastPlayedAt: 0 },
+    ],
+  },
+  {
+    title: "Pull Day",
+    workouts: 58,
+    workoutsWithMusic: 55,
+    plays: 961,
+    lastWorkoutAt: 0,
+    topArtists: [
+      { name: "The Second Sample", plays: 70, lastPlayedAt: 0 },
+      { name: "Sample Artist One", plays: 52, lastPlayedAt: 0 },
+      { name: "Fourth", plays: 33, lastPlayedAt: 0 },
+    ],
+  },
+  {
+    title: "Legs (the long one)",
+    workouts: 41,
+    workoutsWithMusic: 40,
+    plays: 840,
+    lastWorkoutAt: 0,
+    topArtists: [{ name: "Third Example Band", plays: 95, lastPlayedAt: 0 }],
+  },
+];
+
+/** Twelve months of sample plays for the five sample genres. */
+export const SAMPLE_TREND: GenreTrendResponse = {
+  bucket: "month",
+  genres: SAMPLE_STATS.topGenres.map((g) => g.name),
+  points: [
+    [60, 40, 30, 10, 5, 12, 6],
+    [72, 38, 26, 14, 8, 10, 4],
+    [110, 52, 40, 18, 6, 14, 8],
+    [130, 60, 44, 22, 10, 18, 6],
+    [96, 84, 38, 30, 12, 16, 5],
+    [70, 110, 36, 34, 14, 20, 9],
+    [64, 120, 30, 40, 16, 18, 7],
+    [88, 96, 42, 36, 18, 12, 6],
+    [120, 70, 56, 28, 14, 16, 4],
+    [140, 66, 60, 24, 12, 10, 6],
+    [112, 64, 58, 26, 14, 14, 3],
+    [68, 40, 52, 16, 12, 8, 2],
+  ].map(([a, b, c, d, e, other, unknown], i) => ({
+    start: Date.UTC(2026, i, 1) / 1000,
+    end: Date.UTC(2026, i + 1, 1) / 1000,
+    counts: [a, b, c, d, e],
+    other,
+    unknown,
+    total: a + b + c + d + e + other + unknown,
+  })),
+};

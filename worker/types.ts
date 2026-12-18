@@ -196,3 +196,61 @@ export interface StatsResponse {
 export interface WorkoutsResponse {
   workouts: WorkoutWithTracks[];
 }
+
+/**
+ * The top artists of one workout type. A workout type is all cached workouts with the same title.
+ * The Worker compares the titles without case and without spaces at the start and the end.
+ */
+export interface WorkoutArtists {
+  /** The title of the most recent workout of the type. */
+  title: string;
+  /** The number of workouts of the type, with music or not. */
+  workouts: number;
+  /** The number of workouts of the type with one or more plays. */
+  workoutsWithMusic: number;
+  /** The number of plays during the workouts of the type. */
+  plays: number;
+  /** The start time of the most recent workout of the type, in Unix seconds. */
+  lastWorkoutAt: number;
+  /** The top 5 artists of the type, by plays. */
+  topArtists: RankedItem[];
+}
+
+/**
+ * The response of `GET /api/stats/workouts`. The list has only the workout types with one or more plays.
+ * Order: the most workouts first. Then, the most recent workout first. Then, the order of the titles.
+ */
+export interface WorkoutArtistsResponse {
+  workouts: WorkoutArtists[];
+}
+
+/** The length of one point of a trend: one week (from Monday 00:00 UTC) or one calendar month (UTC). */
+export type TrendBucket = "week" | "month";
+
+/** One point of the genre trend. For each point, `total` = the sum of `counts` + `other` + `unknown`. */
+export interface GenreTrendPoint {
+  /** The start of the bucket, in Unix seconds (included). */
+  start: number;
+  /** The end of the bucket, in Unix seconds (not included). */
+  end: number;
+  /** The number of plays in the bucket. */
+  total: number;
+  /** The plays of each genre in `GenreTrendResponse.genres`, in the same order. */
+  counts: number[];
+  /** The plays of genres that are not in `GenreTrendResponse.genres`. */
+  other: number;
+  /** The plays of artists that have no genre. */
+  unknown: number;
+}
+
+/**
+ * The response of `GET /api/trends/genres`. `points` has one entry for each bucket from the start of the year
+ * to the bucket that contains the current time. Buckets with no plays are in the list.
+ * With `bucket=week`, the first bucket can start before 1 January, but it contains only plays of the year.
+ */
+export interface GenreTrendResponse {
+  bucket: TrendBucket;
+  /** The genres of the series, in the order of the overall plays (the most plays first). */
+  genres: string[];
+  points: GenreTrendPoint[];
+}

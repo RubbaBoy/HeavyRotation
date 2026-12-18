@@ -1,5 +1,6 @@
 import type {
   ApiErrorBody,
+  GenreTrendResponse,
   HevyMeResponse,
   LastfmMeResponse,
   RateLimitScope,
@@ -8,6 +9,8 @@ import type {
   SyncRunResponse,
   SyncSnapshot,
   SyncStatus,
+  TrendBucket,
+  WorkoutArtistsResponse,
   WorkoutsResponse,
 } from "../worker/types";
 
@@ -171,6 +174,30 @@ export function getWorkouts(options?: WaitOptions): Promise<WorkoutsResponse> {
 /** Gets the totals and the top lists of the cached workouts (see worker/analytics). */
 export function getStats(options?: WaitOptions): Promise<StatsResponse> {
   return withWait(() => request("/api/stats", { signal: options?.signal }), options);
+}
+
+/** Gets the top artists of each workout type, with the most frequent types first (see worker/analytics/by-workout.ts). */
+export function getWorkoutArtists(options?: WaitOptions): Promise<WorkoutArtistsResponse> {
+  return withWait(() => request("/api/stats/workouts", { signal: options?.signal }), options);
+}
+
+export interface GenreTrendParams {
+  /** The length of one point. The default is "month". */
+  bucket?: TrendBucket;
+  /** The number of top genres in the series, from 1 to 10. The default is 5. The Worker ignores it when `genres` is set. */
+  top?: number;
+  /** The genres of the series, from 1 to 10 names. */
+  genres?: readonly string[];
+}
+
+/** Gets the plays of each genre in each week or month, for a trend graph (see worker/analytics/trends.ts). */
+export function getGenreTrend(params: GenreTrendParams = {}, options?: WaitOptions): Promise<GenreTrendResponse> {
+  const query = new URLSearchParams();
+  if (params.bucket) query.set("bucket", params.bucket);
+  if (params.top !== undefined) query.set("top", String(params.top));
+  if (params.genres?.length) query.set("genres", params.genres.join(","));
+  const qs = query.toString();
+  return withWait(() => request(`/api/trends/genres${qs ? `?${qs}` : ""}`, { signal: options?.signal }), options);
 }
 
 /* ---------- Sync ---------- */

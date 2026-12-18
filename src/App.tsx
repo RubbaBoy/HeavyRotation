@@ -7,22 +7,26 @@ import {
   continueSync,
   getHevyMe,
   getLastfmMe,
+  getGenreTrend,
   getStats,
   getSync,
+  getWorkoutArtists,
   logoutHevy,
   logoutLastfm,
   startSync,
   TERMINAL_SYNC_STATUSES,
   watchSync,
+  type GenreTrendResponse,
   type StatsResponse,
   type SyncSnapshot,
   type WaitInfo,
+  type WorkoutArtists,
 } from "./api";
 import DebugPanel from "./DebugPanel";
 import Deck from "./screens/Deck";
 import Home, { type SetupStep } from "./screens/Home";
 import { YEAR } from "./plates";
-import { previewCard, previewMode, SAMPLE_SNAPSHOT, SAMPLE_STATS } from "./preview";
+import { previewCard, previewMode, SAMPLE_SNAPSHOT, SAMPLE_STATS, SAMPLE_TREND, SAMPLE_WORKOUT_ARTISTS } from "./preview";
 import Syncing from "./screens/Syncing";
 import { initialHevyError, SYNC_ERROR_TEXT } from "./sync-text";
 
@@ -30,7 +34,7 @@ type Screen =
   | { name: "loading" }
   | { name: "setup"; step: SetupStep }
   | { name: "syncing"; snapshot: SyncSnapshot | null }
-  | { name: "deck"; stats: StatsResponse };
+  | { name: "deck"; stats: StatsResponse; workoutArtists: WorkoutArtists[] | null; trend: GenreTrendResponse | null };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : "Something went wrong.");
 const isNotConnected = (err: unknown) => err instanceof ApiRequestError && err.code === "not_connected";
@@ -47,7 +51,7 @@ function endText(s: SyncSnapshot): string | null {
 const PREVIEW = previewMode();
 const initialScreen: Screen =
   PREVIEW === "deck"
-    ? { name: "deck", stats: SAMPLE_STATS }
+    ? { name: "deck", stats: SAMPLE_STATS, workoutArtists: SAMPLE_WORKOUT_ARTISTS, trend: SAMPLE_TREND }
     : PREVIEW === "sync"
       ? { name: "syncing", snapshot: SAMPLE_SNAPSHOT }
       : { name: "loading" };
@@ -64,8 +68,13 @@ export default function App() {
   /** Shows the deck from the cached stats. On an error, shows the build step. */
   const showResult = useCallback(async () => {
     try {
-      const stats = await getStats();
-      setScreen({ name: "deck", stats });
+      // The deck needs the stats. The workout cards and the trend card are optional: a failure only removes them.
+      const [stats, workoutArtists, trend] = await Promise.all([
+        getStats(),
+        getWorkoutArtists().then((r) => r.workouts, () => null),
+        getGenreTrend({ bucket: "month", top: 5 }).catch(() => null),
+      ]);
+      setScreen({ name: "deck", stats, workoutArtists, trend });
     } catch (err) {
       setError(message(err));
       setScreen({ name: "setup", step: "build" });
@@ -208,7 +217,7 @@ export default function App() {
       {screen.name === "syncing" && (
         <Syncing snapshot={screen.snapshot} onCancel={() => void cancelSync().catch(() => {})} onAnswerFit={answerFit} />
       )}
-      {screen.name === "deck" && <Deck stats={screen.stats} year={YEAR} initialCard={PREVIEW ? previewCard() : 0} onSyncAgain={build} onDisconnect={disconnect} />}
+      {screen.name === "deck" && <Deck stats={screen.stats} workoutArtists={screen.workoutArtists} trend={screen.trend} year={YEAR} initialCard={PREVIEW ? previewCard() : 0} onSyncAgain={build} onDisconnect={disconnect} />}
       {screen.name !== "syncing" && <DebugPanel />}
     </>
   );
