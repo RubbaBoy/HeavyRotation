@@ -1,0 +1,85 @@
+/**
+ * The D1 cache. It holds workouts, scrobbles, and the status of sync runs. It never holds credentials.
+ *
+ * Rules:
+ * - Use prepared statements with `.bind()` for each query. Do not put values into SQL text.
+ * - Write only data that the Worker got from Hevy or Last.fm. Do not write values from the request body.
+ * - Store only the fields that the app shows. Cut each string to MAX_TEXT characters.
+ *
+ * Times are Unix seconds. Last.fm usernames are lowercase.
+ */
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS workouts (
+    id TEXT PRIMARY KEY,
+    hevy_user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    start_time INTEGER NOT NULL,
+    end_time INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS workouts_user_start ON workouts (hevy_user_id, start_time)`,
+  `CREATE TABLE IF NOT EXISTS scrobbles (
+    lastfm_user TEXT NOT NULL,
+    played_at INTEGER NOT NULL,
+    artist TEXT NOT NULL,
+    track TEXT NOT NULL,
+    album TEXT,
+    PRIMARY KEY (lastfm_user, played_at, artist, track)
+  )`,
+  `CREATE TABLE IF NOT EXISTS scrobble_windows (
+    workout_id TEXT NOT NULL,
+    lastfm_user TEXT NOT NULL,
+    start_time INTEGER NOT NULL,
+    end_time INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (workout_id, lastfm_user)
+  )`,
+  `CREATE TABLE IF NOT EXISTS sync_state (
+    hevy_user_id TEXT PRIMARY KEY,
+    cursor TEXT
+  )`,
+  // One row for each sync run (see worker/sync-workflow.ts). The status is a copy of the Workflow state for fast reads.
+  `CREATE TABLE IF NOT EXISTS sync_runs (
+    run_id TEXT PRIMARY KEY,
+    hevy_user_id TEXT NOT NULL,
+    lastfm_user TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fit TEXT,
+    hevy_incomplete INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT,
+    created_at INTEGER NOT NULL,
+    finished_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS sync_runs_user ON sync_runs (hevy_user_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS sync_runs_status ON sync_runs (status, created_at)`,
+  // A user has a maximum of one run that is not finished. Two requests at the same time cannot start two runs.
+  `CREATE UNIQUE INDEX IF NOT EXISTS sync_runs_active ON sync_runs (hevy_user_id)
+    WHERE status IN ('queued', 'running', 'waiting_fit')`,
+  `CREATE TABLE IF NOT EXISTS lastfm_profiles (
+    lastfm_user TEXT PRIMARY KEY,
+    year_total INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL
+  )`,
+];
+
+export const MAX_TEXT = 300;
+
+/** Cuts a string to MAX_TEXT characters. */
+export function clip(value: string): string {
+  return value.length > MAX_TEXT ? value.slice(0, MAX_TEXT) : value;
+}
+
+let ready: Promise<void> | null = null;
+
+/** Creates the tables if they do not exist. It runs one time in each isolate. If it fails, the next call tries again. */
+export function ensureSchema(db: D1Database): Promise<void> {
+  if (!ready) {
+    ready = db.batch(SCHEMA.map((sql) => db.prepare(sql))).then(() => undefined);
+    ready.catch(() => {
+      ready = null;
+    });
+  }
+  return ready;
+}
+
+export const nowSeconds = (): number => Math.floor(Date.now() / 1000);

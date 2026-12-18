@@ -1,17 +1,34 @@
-import type { ApiErrorBody, HevyMeResponse, LastfmUserResponse } from "../worker/types";
+import type {
+  ApiErrorBody,
+  HevyMeResponse,
+  LastfmMeResponse,
+  RateLimitScope,
+  RetryableCode,
+  SyncRunResponse,
+  SyncSnapshot,
+  SyncStatus,
+  WorkoutsResponse,
+} from "../worker/types";
 
-export type { ApiErrorBody, HevyMeResponse, LastfmUserResponse };
+export type * from "../worker/types";
 
 export class ApiRequestError extends Error {
   readonly code: string;
   readonly status: number;
+  /** For `rate_limited`: the number of seconds to wait. */
+  readonly retryAfter?: number;
+  readonly scope?: RateLimitScope;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfter?: number, scope?: RateLimitScope) {
     super(message);
     this.code = code;
     this.status = status;
+    this.retryAfter = retryAfter;
+    this.scope = scope;
   }
 }
+
+/* ---------- Requests ---------- */
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
@@ -19,9 +36,89 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const body = (await res.json().catch(() => null)) as T | ApiErrorBody | null;
   if (!res.ok || body === null) {
     const err = (body as ApiErrorBody | null)?.error;
-    throw new ApiRequestError(res.status, err?.code ?? "network_error", err?.message ?? `Request failed (${res.status}).`);
+    const header = Number(res.headers.get("retry-after"));
+    const retryAfter = err?.retryAfter ?? (Number.isFinite(header) && header > 0 ? header : undefined);
+    throw new ApiRequestError(
+      res.status,
+      err?.code ?? "network_error",
+      err?.message ?? `Request failed (${res.status}).`,
+      retryAfter,
+      err?.scope,
+    );
   }
   return body as T;
+}
+
+const post = <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+  request<T>(path, {
+    method: "POST",
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+
+/* ---------- Waiting for rate limits ---------- */
+
+export interface WaitInfo {
+  /** The time when the request continues, in Unix milliseconds. */
+  until: number;
+  scope?: RateLimitScope;
+  /** The cause of the wait: a rate limit, or a temporary error of Hevy or Last.fm. */
+  reason: RetryableCode;
+}
+
+export interface WaitOptions {
+  /** Called each time a wait starts. */
+  onWait?: (info: WaitInfo) => void;
+  signal?: AbortSignal;
+}
+
+/** Waits for a number of milliseconds. Rejects with an `AbortError` if the signal aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Waits `seconds`, plus 0 to 3 seconds at random. The random part stops waiting clients from all sending at the same time.
+ */
+export async function waitFor(
+  seconds: number,
+  scope: RateLimitScope | undefined,
+  reason: RetryableCode,
+  options: WaitOptions,
+): Promise<void> {
+  const ms = seconds * 1000 + Math.random() * 3000;
+  options.onWait?.({ until: Date.now() + ms, scope, reason });
+  await sleep(ms, options.signal);
+}
+
+const isRetryable = (code: string): code is RetryableCode => code === "rate_limited" || code === "upstream_unavailable";
+
+/**
+ * Runs `step`. If the server sends `rate_limited` or `upstream_unavailable`, waits for `retryAfter` seconds and runs `step` again.
+ * There is no limit on the number of attempts. It stops on success, on a different error, or when the signal aborts.
+ */
+export async function withWait<T>(step: () => Promise<T>, options: WaitOptions = {}): Promise<T> {
+  for (;;) {
+    options.signal?.throwIfAborted();
+    try {
+      return await step();
+    } catch (err) {
+      if (!(err instanceof ApiRequestError) || !isRetryable(err.code)) throw err;
+      await waitFor(err.retryAfter ?? 15, err.scope, err.code, options);
+    }
+  }
 }
 
 /* ---------- Hevy ---------- */
@@ -29,29 +126,86 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /** The URL that starts Hevy OAuth. Open it as a full page. Hevy sends the user back to `/` or to `/?hevy_error=…`. */
 export const HEVY_LOGIN_URL = "/api/hevy/login";
 
-/** The message for each `hevy_error` value from the OAuth callback redirect. */
+/** The message for each `hevy_error` value from a redirect to the SPA. */
 export const HEVY_CALLBACK_ERRORS: Record<string, string> = {
   access_denied: "You declined the Hevy connection.",
   state_mismatch: "That sign-in link expired or was already used. Try again.",
   oauth_error: "Hevy sign-in failed. Try again.",
+  busy: "Lots of people are signing in right now.",
 };
 
-/**
- * Gets the connected Hevy user. Uses the OAuth session cookie, or a personal API key if you give one.
- * The personal API key is the fallback for Hevy Pro users. With no credential, the function throws `not_connected`.
- */
-export function getHevyMe(apiKey?: string): Promise<HevyMeResponse> {
-  return request("/api/hevy/me", apiKey ? { headers: { "X-Hevy-Api-Key": apiKey } } : undefined);
+/** Gets the connected Hevy user from the OAuth session cookie. With no session, the function throws `not_connected`. */
+export function getHevyMe(options?: WaitOptions): Promise<HevyMeResponse> {
+  return withWait(() => request("/api/hevy/me", { signal: options?.signal }), options);
 }
 
-/** Clears the OAuth session cookie. */
+/** Deletes the sync runs and the cached data of the Hevy user, and the session cookie. */
 export function logoutHevy(): Promise<void> {
-  return request("/api/hevy/logout", { method: "POST" });
+  return post<void>("/api/hevy/logout");
 }
 
 /* ---------- Last.fm ---------- */
 
-/** Looks up a public Last.fm profile by username. */
-export function getLastfmUser(username: string): Promise<LastfmUserResponse> {
-  return request(`/api/lastfm/user/${encodeURIComponent(username)}`);
+/** Checks the Last.fm username and saves it in a cookie. */
+export function connectLastfm(username: string, options?: WaitOptions): Promise<LastfmMeResponse> {
+  return withWait(() => post("/api/lastfm/connect", { username }, options?.signal), options);
+}
+
+/** Gets the connected Last.fm username, or throws `not_connected`. */
+export function getLastfmMe(): Promise<LastfmMeResponse> {
+  return request("/api/lastfm/me");
+}
+
+export function logoutLastfm(): Promise<void> {
+  return post("/api/lastfm/logout");
+}
+
+/* ---------- Cached data ---------- */
+
+/** Gets the cached workouts, with the tracks of each workout. */
+export function getWorkouts(options?: WaitOptions): Promise<WorkoutsResponse> {
+  return withWait(() => request("/api/workouts", { signal: options?.signal }), options);
+}
+
+/* ---------- Sync ---------- */
+
+/** The statuses of a run that is finished. */
+export const TERMINAL_SYNC_STATUSES: readonly SyncStatus[] = ["done", "stopped", "failed", "cancelled"];
+
+/** Gets the newest sync run of the user, or null. */
+export function getSync(options?: WaitOptions): Promise<SyncRunResponse> {
+  return withWait(() => request("/api/sync", { signal: options?.signal }), options);
+}
+
+/** Starts a sync run on the server, or gets the run that is in progress. */
+export function startSync(options?: WaitOptions): Promise<SyncRunResponse> {
+  return withWait(() => post("/api/sync", undefined, options?.signal), options);
+}
+
+/** Answers the fit question of a run that waits for it. */
+export function continueSync(proceed: boolean): Promise<SyncRunResponse> {
+  return post("/api/sync/continue", { continue: proceed });
+}
+
+export function cancelSync(): Promise<SyncRunResponse> {
+  return post("/api/sync/cancel");
+}
+
+/**
+ * Watches the newest sync run. Calls `onSnapshot` each time that its state changes.
+ * The browser connects again by itself after a network error. The watch stops when the run is finished.
+ * Returns a function that stops the watch.
+ */
+export function watchSync(onSnapshot: (snapshot: SyncSnapshot) => void, onError: () => void): () => void {
+  const source = new EventSource("/api/sync/events");
+  source.onmessage = (e: MessageEvent<string>) => {
+    const snapshot = JSON.parse(e.data) as SyncSnapshot;
+    onSnapshot(snapshot);
+    if (TERMINAL_SYNC_STATUSES.includes(snapshot.status)) source.close();
+  };
+  source.onerror = () => {
+    // CLOSED means that the browser does not connect again, for example after a 401 or 404 response.
+    if (source.readyState === EventSource.CLOSED) onError();
+  };
+  return () => source.close();
 }

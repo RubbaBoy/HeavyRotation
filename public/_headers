@@ -1,0 +1,5 @@
+# Security headers for the static assets (the SPA). The Worker sets its own headers on /api/* responses.
+/*
+  Content-Security-Policy: default-src 'self'; img-src 'self' data: https:; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

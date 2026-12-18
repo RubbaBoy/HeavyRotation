@@ -1,22 +1,22 @@
-import { ApiError } from "./errors";
+import { ApiError, isTransientFetchError, upstreamUnavailable } from "./errors";
 
 /**
  * Client for the Hevy API.
  * - API reference: https://developers.hevy.com/openapi.json
  * - Authentication: https://developers.hevy.com/authentication
  *
- * The client accepts two types of credential:
- * - An OAuth access token in the `Authorization: Bearer` header. This is the primary method.
- *   After Hevy approves the OAuth app, it works for all Hevy users, with or without Hevy Pro.
- * - A personal API key in the `api-key` header. This is the fallback method. Only Hevy Pro users have one.
+ * The client uses an OAuth access token in the `Authorization: Bearer` header.
+ * After Hevy approves the OAuth app, it works for all Hevy users, with or without Hevy Pro.
  *
- * Each function gets the credential as a parameter. Do not log or store credentials.
+ * Each function gets the credential as a parameter. Do not log credentials.
  */
 export const HEVY_API_BASE = "https://api.hevyapp.com";
 export const HEVY_AUTHORIZE_URL = "https://hevy.com/oauth/authorize";
 export const HEVY_TOKEN_URL = "https://hevy.com/api/token";
 
-export type HevyCredential = { type: "oauth"; accessToken: string } | { type: "api_key"; apiKey: string };
+export interface HevyCredential {
+  accessToken: string;
+}
 
 /** The response of `POST /api/token` for the `authorization_code` grant. */
 export interface HevyTokenResponse {
@@ -29,72 +29,111 @@ export interface HevyTokenResponse {
   profile_pic: string | null;
 }
 
-/** The data in the response of `GET /v1/user/info`. With OAuth, this endpoint needs the `read-profile` scope. */
-export interface HevyUserInfo {
-  id: string;
-  username: string;
-  name: string;
-  url: string;
-  weight_unit: "kg" | "lbs";
-  distance_unit: "kilometers" | "miles";
-  is_pro: boolean;
-}
-
 export function buildAuthorizeUrl(clientId: string, redirectUri: string, state: string): string {
   const url = new URL(HEVY_AUTHORIZE_URL);
   url.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, state }).toString();
   return url.toString();
 }
 
-/** Exchanges an authorization code for tokens. Use this function only on the server, because it uses the client secret. */
-export async function exchangeCode(clientId: string, clientSecret: string, code: string): Promise<HevyTokenResponse> {
+/** The time limit for each call to Hevy. */
+const TIMEOUT_MS = 10_000;
+
+async function tokenRequest(params: Record<string, string>): Promise<HevyTokenResponse> {
   const res = await fetch(HEVY_TOKEN_URL, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      client_id: clientId,
-      client_secret: clientSecret,
-    }),
+    body: new URLSearchParams(params),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {
-    throw new ApiError("upstream_error", 502, `Hevy token exchange failed (${res.status}).`);
+    throw new ApiError("upstream_error", 502, `Hevy token request failed (${res.status}).`);
   }
   return (await res.json()) as HevyTokenResponse;
 }
 
-export async function hevyFetch(credential: HevyCredential, path: string, init?: RequestInit): Promise<Response> {
-  const auth: Record<string, string> =
-    credential.type === "oauth"
-      ? { authorization: `Bearer ${credential.accessToken}` }
-      : { "api-key": credential.apiKey };
-  const res = await fetch(`${HEVY_API_BASE}${path}`, {
-    ...init,
-    headers: { ...init?.headers, ...auth, accept: "application/json" },
+/** Exchanges an authorization code for tokens. Use this function only on the server, because it uses the client secret. */
+export function exchangeCode(clientId: string, clientSecret: string, code: string): Promise<HevyTokenResponse> {
+  return tokenRequest({ grant_type: "authorization_code", code, client_id: clientId, client_secret: clientSecret });
+}
+
+/**
+ * Gets a new access token with a refresh token. Each refresh token is single-use.
+ * The response has a new refresh token. It can omit the user fields.
+ */
+export function refreshTokens(
+  clientId: string,
+  clientSecret: string,
+  refreshToken: string,
+): Promise<Partial<HevyTokenResponse> & Pick<HevyTokenResponse, "access_token" | "expires_in" | "refresh_token">> {
+  return tokenRequest({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: clientId,
+    client_secret: clientSecret,
   });
+}
+
+export async function hevyFetch(credential: HevyCredential, path: string, init?: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(`${HEVY_API_BASE}${path}`, {
+      ...init,
+      headers: { ...init?.headers, authorization: `Bearer ${credential.accessToken}`, accept: "application/json" },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (isTransientFetchError(err)) throw upstreamUnavailable("hevy");
+    throw err;
+  }
   if (res.ok) return res;
 
   switch (res.status) {
     case 401:
-      throw credential.type === "oauth"
-        ? new ApiError("session_expired", 401, "Your Hevy connection expired. Connect again.")
-        : new ApiError("invalid_key", 401, "That Hevy API key wasn't accepted.");
+      throw new ApiError("session_expired", 401, "Your Hevy connection expired. Connect again.");
     case 403:
-      // With OAuth, 403 means that the app does not have the scope for the endpoint.
-      // With an API key, the client returns 403 as `not_pro`.
-      throw credential.type === "oauth"
-        ? new ApiError("upstream_error", 403, "This app doesn't have permission for that Hevy data.")
-        : new ApiError("not_pro", 403, "Hevy API keys require Hevy Pro.");
+      // 403 means that the app does not have the scope for the endpoint.
+      throw new ApiError("upstream_error", 403, "This app doesn't have permission for that Hevy data.");
     case 429:
-      throw new ApiError("rate_limited", 429, "Hevy is rate limiting requests. Try again shortly.");
+      // The response has no Retry-After header. The gate sets the wait time (see worker/upstream-gate.ts).
+      throw new ApiError("rate_limited", 429, "Hevy is rate limiting requests.", { scope: "hevy" });
     default:
+      if (res.status >= 500) throw upstreamUnavailable("hevy");
       throw new ApiError("upstream_error", 502, `Hevy API error (${res.status}).`);
   }
 }
 
-export async function getHevyUserInfo(credential: HevyCredential): Promise<HevyUserInfo> {
-  const res = await hevyFetch(credential, "/v1/user/info");
-  const body = (await res.json()) as { data: HevyUserInfo };
-  return body.data;
+/** A workout, with only the fields that the Worker uses. */
+export interface HevyWorkout {
+  id: string;
+  title: string;
+  /** ISO 8601. */
+  start_time: string;
+  /** ISO 8601. */
+  end_time: string;
+  /** ISO 8601. */
+  updated_at: string;
+}
+
+export type HevyWorkoutEvent =
+  | { type: "updated"; workout: HevyWorkout }
+  | { type: "deleted"; id: string; deleted_at?: string };
+
+export interface HevyWorkoutEventsPage {
+  page: number;
+  page_count: number;
+  events: HevyWorkoutEvent[];
+}
+
+/**
+ * Gets one page of workout events (updates and deletions) since a time. The events are in order from newest to oldest.
+ * Each page has a maximum of 10 events. With OAuth, this endpoint needs the `read-workout` scope.
+ */
+export async function listWorkoutEvents(
+  credential: HevyCredential,
+  since: string,
+  page: number,
+): Promise<HevyWorkoutEventsPage> {
+  const query = new URLSearchParams({ since, page: String(page), pageSize: "10" });
+  const res = await hevyFetch(credential, `/v1/workouts/events?${query}`);
+  return (await res.json()) as HevyWorkoutEventsPage;
 }

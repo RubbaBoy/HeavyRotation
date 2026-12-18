@@ -1,8 +1,8 @@
 /**
- * Encrypts and decrypts short-lived cookies with AES-GCM. The key comes from SESSION_SECRET.
+ * Encrypts and decrypts cookie values with AES-GCM. The key comes from SESSION_SECRET.
  *
- * The Hevy access token is only in an HttpOnly cookie in the browser of the user.
- * The Worker does not write the token to server storage. Page JavaScript cannot read the token.
+ * Each value is bound to a cookie name through the AES-GCM additional data.
+ * Thus, a value from one cookie does not decrypt as the value of a different cookie.
  */
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -34,11 +34,16 @@ export function randomToken(bytes = 32): string {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
-export async function seal(secret: string, data: unknown): Promise<string> {
+/** Encrypts `data` for the cookie with the name `purpose`. */
+export async function seal(secret: string, purpose: string, data: unknown): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = encoder.encode(JSON.stringify(data));
   const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await getKey(secret), plaintext),
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: encoder.encode(purpose) },
+      await getKey(secret),
+      plaintext,
+    ),
   );
   const out = new Uint8Array(iv.length + ciphertext.length);
   out.set(iv);
@@ -46,12 +51,15 @@ export async function seal(secret: string, data: unknown): Promise<string> {
   return toBase64Url(out);
 }
 
-/** Returns null if someone changed the value, the value has a bad format, or a different secret encrypted it. */
-export async function unseal<T>(secret: string, value: string): Promise<T | null> {
+/**
+ * Decrypts a value from `seal`. Returns null if someone changed the value, the value has a bad format,
+ * a different secret encrypted it, or the value is for a different cookie.
+ */
+export async function unseal<T>(secret: string, purpose: string, value: string): Promise<T | null> {
   try {
     const bytes = fromBase64Url(value);
     const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: bytes.slice(0, 12) },
+      { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: encoder.encode(purpose) },
       await getKey(secret),
       bytes.slice(12),
     );

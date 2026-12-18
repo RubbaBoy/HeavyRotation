@@ -1,37 +1,33 @@
-import type { Context } from "hono";
-import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { requireEnv } from "./errors";
-import type { HevyCredential, HevyTokenResponse } from "./hevy";
+import { ApiError, requireEnv } from "./errors";
+import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
+import { refreshTokens, type HevyTokenResponse } from "./hevy";
 import { randomToken, seal, unseal } from "./session";
 
 /**
  * The Hevy OAuth session.
  *
- * The Worker keeps only the access token. The token is valid for 1 hour and is in an encrypted, HttpOnly cookie.
- * The Worker discards the refresh token. The Worker computes a Wrapped in one session, so it does not need a long-lived credential.
+ * The session is in an encrypted, HttpOnly cookie in the browser of the user. It holds the access token and the refresh token.
+ * Page JavaScript cannot read the tokens. The refresh token is only in the cookie.
+ * - The access token is valid for 1 hour. The Worker refreshes it when it is less than 60 seconds from expiry.
+ *   A sync run needs the access token for longer, so `POST /api/sync` asks for more time (see `minValidSeconds`).
+ * - The session ends 30 days after sign-in. A refresh does not extend this time.
  */
-type Ctx = Context<{ Bindings: Env }>;
-
 const SESSION_COOKIE = "hevy_session";
 const STATE_COOKIE = "hevy_oauth_state";
 const STATE_TTL_SECONDS = 600; // Hevy authorization codes also expire after 10 minutes.
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const REFRESH_MARGIN_MS = 60_000;
 
 export interface HevySession {
   accessToken: string;
-  /** The expiry time, in Unix milliseconds. */
+  refreshToken: string;
+  /** The expiry time of the access token, in Unix milliseconds. */
   expiresAt: number;
+  /** The sign-in time, in Unix milliseconds. */
+  issuedAt: number;
   userId: string;
   username: string;
   profilePic: string | null;
-}
-
-function cookieBase(c: Ctx) {
-  return {
-    httpOnly: true,
-    secure: new URL(c.req.url).protocol === "https:",
-    sameSite: "Lax" as const, // With "Lax", the browser sends the cookie on the top-level redirect from hevy.com.
-    path: "/api/hevy",
-  };
 }
 
 /** The OAuth redirect URI. It must be the same as a redirect URI of the Hevy OAuth app. */
@@ -41,14 +37,14 @@ export function redirectUri(c: Ctx): string {
 
 export function issueState(c: Ctx): string {
   const state = randomToken();
-  setCookie(c, STATE_COOKIE, state, { ...cookieBase(c), maxAge: STATE_TTL_SECONDS });
+  writeCookie(c, STATE_COOKIE, state, STATE_TTL_SECONDS);
   return state;
 }
 
 /** Checks the OAuth state. The state cookie is single-use, so this function always deletes it. */
 export function consumeState(c: Ctx, received: string | undefined): boolean {
-  const expected = getCookie(c, STATE_COOKIE);
-  deleteCookie(c, STATE_COOKIE, cookieBase(c));
+  const expected = readCookie(c, STATE_COOKIE);
+  removeCookie(c, STATE_COOKIE);
   return !!expected && !!received && expected.length === received.length && timingSafeEqual(expected, received);
 }
 
@@ -58,41 +54,67 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+async function writeSession(c: Ctx, session: HevySession): Promise<void> {
+  const remainingSeconds = (session.issuedAt + SESSION_TTL_SECONDS * 1000 - Date.now()) / 1000;
+  const value = await seal(requireEnv(c.env, "SESSION_SECRET"), SESSION_COOKIE, session);
+  writeCookie(c, SESSION_COOKIE, value, remainingSeconds);
+}
+
 export async function startSession(c: Ctx, tokens: HevyTokenResponse): Promise<void> {
-  const session: HevySession = {
+  const now = Date.now();
+  await writeSession(c, {
     accessToken: tokens.access_token,
-    expiresAt: Date.now() + tokens.expires_in * 1000,
+    refreshToken: tokens.refresh_token,
+    expiresAt: now + tokens.expires_in * 1000,
+    issuedAt: now,
     userId: tokens.user_id,
     username: tokens.username,
     profilePic: tokens.profile_pic,
-  };
-  const value = await seal(requireEnv(c.env, "SESSION_SECRET"), session);
-  setCookie(c, SESSION_COOKIE, value, { ...cookieBase(c), maxAge: tokens.expires_in });
-}
-
-export async function readSession(c: Ctx): Promise<HevySession | null> {
-  const value = getCookie(c, SESSION_COOKIE);
-  if (!value) return null;
-  const session = await unseal<HevySession>(requireEnv(c.env, "SESSION_SECRET"), value);
-  if (!session || session.expiresAt <= Date.now()) {
-    endSession(c);
-    return null;
-  }
-  return session;
-}
-
-export function endSession(c: Ctx): void {
-  deleteCookie(c, SESSION_COOKIE, cookieBase(c));
+  });
 }
 
 /**
- * Gets the Hevy credential of the caller.
- * A personal API key in the `X-Hevy-Api-Key` header has priority. If there is no key, the function uses the OAuth session cookie.
+ * Reads the session cookie. If the access token expires in less than 60 seconds, or in less than `minValidSeconds`,
+ * this function refreshes it and writes a new cookie.
+ * Returns null and deletes the cookie if the session is not valid, is older than 30 days, or the refresh fails.
  */
-export async function getCredential(c: Ctx): Promise<{ credential: HevyCredential; session: HevySession | null } | null> {
-  const apiKey = c.req.header("x-hevy-api-key")?.trim();
-  if (apiKey) return { credential: { type: "api_key", apiKey }, session: null };
-  const session = await readSession(c);
-  if (session) return { credential: { type: "oauth", accessToken: session.accessToken }, session };
-  return null;
+export async function readSession(c: Ctx, options: { minValidSeconds?: number } = {}): Promise<HevySession | null> {
+  const value = readCookie(c, SESSION_COOKIE);
+  if (!value) return null;
+  const session = await unseal<HevySession>(requireEnv(c.env, "SESSION_SECRET"), SESSION_COOKIE, value);
+  const now = Date.now();
+  if (!session || !session.refreshToken || session.issuedAt + SESSION_TTL_SECONDS * 1000 <= now) {
+    endSession(c);
+    return null;
+  }
+  const margin = Math.max(REFRESH_MARGIN_MS, (options.minValidSeconds ?? 0) * 1000);
+  if (session.expiresAt - now > margin) return session;
+
+  try {
+    const tokens = await refreshTokens(
+      requireEnv(c.env, "HEVY_CLIENT_ID"),
+      requireEnv(c.env, "HEVY_CLIENT_SECRET"),
+      session.refreshToken,
+    );
+    const refreshed: HevySession = {
+      ...session,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      expiresAt: Date.now() + tokens.expires_in * 1000,
+      userId: tokens.user_id ?? session.userId,
+      username: tokens.username ?? session.username,
+      profilePic: tokens.profile_pic !== undefined ? tokens.profile_pic : session.profilePic,
+    };
+    await writeSession(c, refreshed);
+    return refreshed;
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "server_misconfigured") throw err;
+    console.error("Hevy token refresh failed", err instanceof ApiError ? err.code : "network_error");
+    endSession(c);
+    return null;
+  }
+}
+
+export function endSession(c: Ctx): void {
+  removeCookie(c, SESSION_COOKIE);
 }

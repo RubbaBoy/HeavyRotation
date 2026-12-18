@@ -10,11 +10,18 @@ For the product requirements, see [PRODUCT.md](PRODUCT.md).
 
 The UI is a stack of layered cards. The user swipes through the cards. Animations give the cards visual appeal. The UI must be smooth and clean. At the end, the app shows images that the user can share on social media. The images mix the style of Spotify Wrapped and the workout cards of Hevy.
 
-At this time, `src/App.tsx` is a placeholder. It shows only the connection flow for the two accounts.
+At this time, `src/App.tsx` is a placeholder. It shows the connection flow for the two accounts, the sync, and a table of the cached workouts and tracks.
 
 ## Development
 
 The stack is a React and Vite SPA. A Cloudflare Worker (`worker/`, with Hono) serves the SPA through the Cloudflare Vite plugin. The configuration is in `cloudflare.config.ts`. The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/), not Wrangler.
+
+The Worker uses these Cloudflare features:
+
+- Workflows: the sync run (`worker/sync-workflow.ts`) and the hourly maintenance run (`worker/maintenance-workflow.ts`).
+- A Durable Object: the global rate gate for Hevy and Last.fm (`worker/upstream-gate.ts`).
+- D1: the cache (`worker/db.ts`).
+- Rate limiting bindings, Smart Placement, and Workers Logs and Traces.
 
 ### Requirements
 
@@ -24,6 +31,7 @@ The stack is a React and Vite SPA. A Cloudflare Worker (`worker/`, with Hono) se
   - Redirect URIs: `http://localhost:5173/api/hevy/callback` and `https://<your-domain>/api/hevy/callback`. Hevy requires an exact match.
   - Before Hevy approves the app, the app works for 10 Hevy accounts only.
 - A Last.fm API key. Get it at https://www.last.fm/api/account/create.
+- The Workers Paid plan for the deployed Worker. The Workflow steps, the CPU limit, and the subrequest limit need it. Local development works without it.
 
 ### Run the app locally
 
@@ -55,14 +63,85 @@ To generate the Worker types (`.cloudflare/types`) and do a type check, run `npm
 
 ### Hevy authentication
 
-1. **OAuth (primary method)**
-   - The "Connect with Hevy" button opens `/api/hevy/login`. The Worker sends the user to hevy.com. Hevy sends the user back to `/api/hevy/callback`. The callback sends the user to `/`.
-   - The Worker exchanges the authorization code on the server. It keeps only the access token, in an encrypted (AES-GCM), HttpOnly cookie. The token is valid for 1 hour.
-   - The Worker discards the refresh token. It keeps no credentials in server storage.
-   - If the callback fails, the Worker sends the user to `/?hevy_error=access_denied`, `state_mismatch`, or `oauth_error`.
-2. **Personal API key (fallback method, Hevy Pro only)**
-   - The frontend sends the key in the `X-Hevy-Api-Key` header with each request. It keeps the key in `sessionStorage`.
-   - The server does not keep the key.
+The app uses Hevy OAuth only.
+
+- The "Connect with Hevy" button opens `/api/hevy/login`. The Worker sends the user to hevy.com. Hevy sends the user back to `/api/hevy/callback`. The callback sends the user to `/`.
+- The Worker exchanges the authorization code on the server. It keeps the access token and the refresh token in an encrypted (AES-GCM), HttpOnly cookie.
+- The Worker refreshes the access token when the token is less than 60 seconds from expiry. The session ends 30 days after sign-in.
+- If the callback fails, the Worker sends the user to `/?hevy_error=access_denied`, `state_mismatch`, or `oauth_error`.
+- The sync run gets only the access token, never the refresh token. For more information, see [Security](#security).
+
+On https, the cookie names have the `__Host-` prefix. On http (local development), the names do not have the prefix.
+
+### Cache (D1)
+
+The `DB` binding is a D1 database. It caches workouts and scrobbles. It never holds credentials.
+
+- The Worker makes the tables when it first uses the database (`worker/db.ts`). You do not need to apply migrations.
+- For local development, the Cloudflare Vite plugin supplies a local database. No setup is necessary.
+- `cf deploy` makes the remote database if it does not exist.
+
+### Sync
+
+The sync runs on the server as a Workflow (`SyncWorkflow`). The user can close the page during a sync. The sync continues.
+
+1. `POST /api/sync` starts a run. Each user has a maximum of one active run. The `sync_runs` table in D1 records each run.
+2. The run gets the workout events from Hevy, one page in each step. The first sync starts at 2026-01-01. Each subsequent sync starts at the end of the last complete sync.
+3. The run gets the number of 2026 scrobbles, and samples the 3 most recent workouts.
+4. If the sample has no music, the run waits up to 1 hour for the decision of the user (`POST /api/sync/continue`).
+5. The run gets the scrobbles of the workouts in rounds. It puts workouts that are near in time into one Last.fm request (`worker/scrobble-plan.ts`). It stores only the scrobbles in workout windows.
+6. After each round, the run uses the scrobble density that it saw to plan smaller ranges where necessary.
+
+More information:
+
+- If the Hevy access token expires during the run, the run stops the Hevy phase. It then gets the scrobbles of the cached workouts and sets `hevyIncomplete`.
+- A run stops with the code `too_many_calls` after 2,000 Last.fm calls.
+- `GET /api/sync/events` sends the progress as server-sent events. Each event is a `SyncSnapshot` (`worker/types.ts`). `worker/sync-events.ts` makes the snapshots from the Workflow events.
+- The Worker sends only snapshots to the browser, never the raw Workflow events.
+- Cloudflare starts a maximum of 8 sync runs at the same time. The other runs wait in a queue, and the UI shows the position of the user in the queue.
+
+The `MaintenanceWorkflow` runs at 17 minutes after each hour:
+
+- It gets the scrobbles again for workouts that ended 1 to 48 hours ago, if the last fetch was less than 1 hour after the workout ended. This adds scrobbles that Last.fm received late.
+- At 03:00 UTC, it deletes scrobbles that no workout uses, and Last.fm profiles and sync runs that are older than 30 days.
+- At 03:00 UTC, it also marks active runs that are older than 6 hours as `failed`.
+
+### Rate limits
+
+The `UpstreamGate` Durable Object (`worker/upstream-gate.ts`) controls all calls to Hevy and Last.fm, for all users and all locations:
+
+| API | Rate | Burst |
+| --- | --- | --- |
+| Hevy | 3 calls a second | 10 calls |
+| Last.fm | 4 calls a second | 8 calls |
+
+- If the next free slot is less than 10 seconds away, the caller waits for it. Otherwise, the sync step sleeps until the slot.
+- If Hevy or Last.fm sends a rate limit response, the gate stops all calls to that API. The pause is 60 seconds for Hevy and 30 seconds for Last.fm. The pause doubles for each subsequent rate limit response, to a maximum of 300 seconds.
+- The Workflow tries a step again after a temporary error of Hevy or Last.fm: a 5xx status, Last.fm error 8, 11, or 16, a timeout, or a network error. It tries 3 more times, with a delay of 5 seconds that doubles each time.
+- The UI shows each wait as a countdown.
+
+The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit the API routes:
+
+| Binding | Key | Limit |
+| --- | --- | --- |
+| `RL_ANON` | IP address | 20 requests a minute, on routes that call an upstream API without a verified identity |
+| `RL_USER` | Hevy user ID | 40 requests a minute, on the sync and data routes |
+
+- Each Cloudflare location counts separately, and the counts are approximate.
+- A rate limit response has the status 429, a `Retry-After` header, and `retryAfter` and `scope` in the error body.
+- A temporary error of an upstream API on an API route gives the status 503 and the code `upstream_unavailable`, with `Retry-After`.
+- The `withWait` function in `src/api.ts` waits for `retryAfter` after `rate_limited` or `upstream_unavailable`, then sends the request again.
+
+### Security
+
+- Each request that is not a GET must come from the same origin. Request bodies have a maximum size of 1 KB.
+- API responses have `Cache-Control: no-store` and the Hono secure headers. `public/_headers` sets the CSP and other headers for the SPA.
+- All SQL uses prepared statements. The cache stores only data that the Worker got from Hevy or Last.fm.
+- D1 holds no credentials. The refresh token is only in the encrypted cookie.
+- The Worker gives each sync run the Hevy access token, encrypted with AES-GCM and bound to the run ID. Before a run starts, the Worker refreshes the token if less than 45 minutes remain. The token expires 1 hour after the refresh.
+- Cloudflare keeps the state of a sync run, with the encrypted token, for 1 day. When the user disconnects Hevy, the Worker deletes the runs of the user.
+- Workers Logs and Traces remove the query strings of URLs (`redactQueryString`). The Last.fm API key is a query parameter.
+- The Worker never logs tokens, cookies, or response bodies of Hevy or Last.fm.
 
 ### API (Worker, `/api/*`)
 
@@ -70,8 +149,16 @@ To generate the Worker types (`.cloudflare/types`) and do a type check, run `npm
 | --- | --- |
 | `GET /api/hevy/login` | Starts OAuth. Sets a state cookie, then sends the user to Hevy. |
 | `GET /api/hevy/callback` | The OAuth redirect URI. |
-| `POST /api/hevy/logout` | Deletes the session cookie. |
-| `GET /api/hevy/me` | Uses the session cookie or the `X-Hevy-Api-Key` header. Returns `{ username, profilePic, authMethod }`, or 401 `not_connected`. |
-| `GET /api/lastfm/user/:username` | Returns a summary of a public Last.fm profile. |
+| `POST /api/hevy/logout` | Deletes the sync runs, the cached data of the user, and the session cookie. |
+| `GET /api/hevy/me` | Returns `{ username, profilePic }`, or 401 `not_connected`. |
+| `POST /api/lastfm/connect` | Body `{ username }`. Checks the Last.fm user, then sets the `lastfm_user` cookie. Returns `{ username }`. |
+| `GET /api/lastfm/me` | Returns `{ username }` from the cookie, or 401 `not_connected`. |
+| `POST /api/lastfm/logout` | Deletes the `lastfm_user` cookie. |
+| `GET /api/sync` | Returns `{ run }`, the last sync run of the user, or `{ run: null }`. A queued run has `position`, the number of runs before it in the queue. |
+| `POST /api/sync` | Starts a sync run and returns `{ run }`. If the user has an active run, or a run that ended less than 2 minutes ago, it returns that run. |
+| `GET /api/sync/events` | Server-sent events. Each event is a `SyncSnapshot` of the last run of the user. The stream ends when the run ends. |
+| `POST /api/sync/continue` | Body `{ continue }`. Gives the decision of the user when the sample has no music. |
+| `POST /api/sync/cancel` | Stops the active run of the user. |
+| `GET /api/workouts` | Returns the cached workouts of the user, with the tracks of each workout. |
 
 Each error response has the body `{ error: { code, message } }`. The shared types are in `worker/types.ts`. The browser client is in `src/api.ts`.

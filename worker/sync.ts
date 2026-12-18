@@ -1,0 +1,386 @@
+import { clip, ensureSchema, nowSeconds } from "./db";
+import type { HevyWorkoutEvent } from "./hevy";
+import { getRecentTracks, type RecentTracksPage, type Scrobble } from "./lastfm";
+import {
+  clipWindow,
+  matchScrobbles,
+  MAX_RANGE_PAGES,
+  MAX_WINDOW_PAGES,
+  YEAR_START,
+  type FetchRange,
+  type PlanWorkout,
+} from "./scrobble-plan";
+import type { Track, WorkoutsResponse, WorkoutWithTracks } from "./types";
+import { gated, type Gated } from "./upstream-gate";
+
+/**
+ * The data functions of the sync: they read and write the D1 cache, and fetch scrobbles from Last.fm.
+ * The sync Workflow (worker/sync-workflow.ts) and the maintenance Workflow (worker/maintenance-workflow.ts) use them.
+ * Each write is idempotent, so a Workflow can run a step again after a failure.
+ */
+
+/** The maximum number of Hevy pages in one sync (600 workout events). */
+export const MAX_HEVY_PAGES = 60;
+/** An incremental sync starts this number of seconds before the start of the last complete sync. */
+const CURSOR_OVERLAP = 300;
+/** Scrobbles can arrive late. The Worker fetches a window again if it fetched it less than this time after the workout ended. */
+export const LATE_SCROBBLE_SECONDS = 60 * 60;
+
+export const toIso = (seconds: number) => new Date(seconds * 1000).toISOString();
+const toSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+
+/* ---------- Workouts ---------- */
+
+export type WorkoutOp =
+  | { kind: "upsert"; id: string; title: string; start: number; end: number; updatedAt: string }
+  | { kind: "delete"; id: string };
+
+/** Converts a Hevy workout event to a database operation. A workout that starts before the year is deleted from the cache. */
+export function eventToOp(event: HevyWorkoutEvent): WorkoutOp | null {
+  if (event.type === "deleted") return event.id ? { kind: "delete", id: event.id } : null;
+  if (event.type !== "updated" || !event.workout?.id) return null;
+  const w = event.workout;
+  const start = toSeconds(w.start_time);
+  const end = toSeconds(w.end_time);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  if (start < YEAR_START) return { kind: "delete", id: w.id };
+  return {
+    kind: "upsert",
+    id: w.id,
+    title: clip(w.title ?? ""),
+    start,
+    end: Math.max(start, end),
+    updatedAt: clip(w.updated_at ?? ""),
+  };
+}
+
+function opStatements(db: D1Database, hevyUserId: string, op: WorkoutOp): D1PreparedStatement[] {
+  if (op.kind === "delete") {
+    return [
+      db
+        .prepare(
+          "DELETE FROM scrobble_windows WHERE workout_id = ? AND workout_id IN (SELECT id FROM workouts WHERE hevy_user_id = ?)",
+        )
+        .bind(op.id, hevyUserId),
+      db.prepare("DELETE FROM workouts WHERE id = ? AND hevy_user_id = ?").bind(op.id, hevyUserId),
+    ];
+  }
+  return [
+    db
+      .prepare(
+        `INSERT INTO workouts (id, hevy_user_id, title, start_time, end_time, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET title = excluded.title, start_time = excluded.start_time,
+           end_time = excluded.end_time, updated_at = excluded.updated_at
+         WHERE workouts.hevy_user_id = excluded.hevy_user_id`,
+      )
+      .bind(op.id, hevyUserId, op.title, op.start, op.end, op.updatedAt),
+  ];
+}
+
+/** Writes the workouts of one page of Hevy events to the cache. Returns the number of events. */
+export async function saveWorkoutEvents(db: D1Database, hevyUserId: string, events: HevyWorkoutEvent[]): Promise<number> {
+  const statements = events
+    .map(eventToOp)
+    .filter((op): op is WorkoutOp => op !== null)
+    .flatMap((op) => opStatements(db, hevyUserId, op));
+  if (statements.length > 0) await db.batch(statements);
+  return events.length;
+}
+
+/** Returns the `since` time for the next workout sync: the saved cursor minus an overlap, or the start of the year. */
+export async function workoutSyncSince(db: D1Database, hevyUserId: string): Promise<string> {
+  await ensureSchema(db);
+  const state = await db
+    .prepare("SELECT cursor FROM sync_state WHERE hevy_user_id = ?")
+    .bind(hevyUserId)
+    .first<{ cursor: string | null }>();
+  return state?.cursor ? toIso(Math.max(YEAR_START, toSeconds(state.cursor) - CURSOR_OVERLAP)) : toIso(YEAR_START);
+}
+
+/** Saves the start time of a complete workout sync as the cursor for the next sync. */
+export async function finishWorkoutSync(db: D1Database, hevyUserId: string, startedAt: number): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO sync_state (hevy_user_id, cursor) VALUES (?, ?)
+       ON CONFLICT (hevy_user_id) DO UPDATE SET cursor = excluded.cursor`,
+    )
+    .bind(hevyUserId, toIso(startedAt))
+    .run();
+}
+
+/* ---------- Scrobbles ---------- */
+
+/** The SQL condition for a workout `w` that needs a scrobble fetch. `sw` is its window row for the Last.fm user. Parameter ?3: now. */
+const NEEDS_FETCH = `(
+  sw.workout_id IS NULL
+  OR sw.start_time != w.start_time
+  OR sw.end_time != MAX(w.start_time, MIN(w.end_time, w.start_time + ${4 * 60 * 60}))
+  OR (sw.fetched_at < w.end_time + ${LATE_SCROBBLE_SECONDS} AND ?3 >= w.end_time + ${LATE_SCROBBLE_SECONDS})
+)`;
+
+export interface NeedRow {
+  id: string;
+  start_time: number;
+  end_time: number;
+  has_window: number;
+}
+
+/** Returns the workouts of the user that need a scrobble fetch, oldest first. */
+export async function workoutsNeedingFetch(db: D1Database, hevyUserId: string, lastfmUser: string, limit: number) {
+  const { results } = await db
+    .prepare(
+      `SELECT w.id, w.start_time, w.end_time, sw.workout_id IS NOT NULL AS has_window
+       FROM workouts w LEFT JOIN scrobble_windows sw ON sw.workout_id = w.id AND sw.lastfm_user = ?2
+       WHERE w.hevy_user_id = ?1 AND ${NEEDS_FETCH}
+       ORDER BY w.start_time LIMIT ?4`,
+    )
+    .bind(hevyUserId, lastfmUser, nowSeconds(), limit)
+    .all<NeedRow>();
+  return results;
+}
+
+/** Returns the most recent workouts that ended at least 1 hour ago, with a flag for the ones that need a fetch. */
+export async function recentWorkouts(db: D1Database, hevyUserId: string, lastfmUser: string, limit: number) {
+  const { results } = await db
+    .prepare(
+      `SELECT w.id, w.start_time, w.end_time, sw.workout_id IS NOT NULL AS has_window, (${NEEDS_FETCH}) AS needs_fetch
+       FROM workouts w LEFT JOIN scrobble_windows sw ON sw.workout_id = w.id AND sw.lastfm_user = ?2
+       WHERE w.hevy_user_id = ?1 AND w.end_time <= ?3 - ${LATE_SCROBBLE_SECONDS}
+       ORDER BY w.start_time DESC LIMIT ?4`,
+    )
+    .bind(hevyUserId, lastfmUser, nowSeconds(), limit)
+    .all<NeedRow & { needs_fetch: number }>();
+  return results;
+}
+
+/** Returns the number of cached scrobbles in a window. */
+export async function countScrobbles(db: D1Database, lastfmUser: string, w: PlanWorkout): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM scrobbles WHERE lastfm_user = ? AND played_at BETWEEN ? AND ?")
+    .bind(lastfmUser, w.start, w.end)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export function toPlanWorkout(row: NeedRow): PlanWorkout {
+  const { start, end } = clipWindow(row.start_time, row.end_time);
+  return { id: row.id, start, end, refetch: row.has_window === 1 };
+}
+
+/** Writes the scrobbles of the workouts in one batch, and marks their windows as fetched. Discards scrobbles outside the windows. */
+async function saveWindows(db: D1Database, lastfmUser: string, workouts: PlanWorkout[], scrobbles: Scrobble[]) {
+  const matched = matchScrobbles(workouts, scrobbles);
+  const now = nowSeconds();
+  const statements: D1PreparedStatement[] = [];
+  for (const w of workouts) {
+    statements.push(
+      db
+        .prepare("DELETE FROM scrobbles WHERE lastfm_user = ? AND played_at BETWEEN ? AND ?")
+        .bind(lastfmUser, w.start, w.end),
+    );
+    for (const s of matched.get(w.id) ?? []) {
+      statements.push(
+        db
+          .prepare("INSERT OR IGNORE INTO scrobbles (lastfm_user, played_at, artist, track, album) VALUES (?, ?, ?, ?, ?)")
+          .bind(lastfmUser, s.playedAt, clip(s.artist), clip(s.track), s.album ? clip(s.album) : null),
+      );
+    }
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO scrobble_windows (workout_id, lastfm_user, start_time, end_time, fetched_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(w.id, lastfmUser, w.start, w.end, now),
+    );
+  }
+  await db.batch(statements);
+  return matched;
+}
+
+/**
+ * Thrown when the Last.fm gate has no slot soon. The Workflow step catches it, and the Workflow sleeps for `waitMs`.
+ * The work of the step is not saved, so the step does all of its work again after the sleep.
+ */
+export class GateWait extends Error {
+  readonly wait: Extract<Gated<unknown>, { ok: false }>;
+  constructor(wait: Extract<Gated<unknown>, { ok: false }>) {
+    super("Waiting for the upstream gate");
+    this.wait = wait;
+  }
+}
+
+export interface FetchContext {
+  env: Env;
+  /** The lowercase Last.fm username, for the database. */
+  lastfmUser: string;
+  /** The name to send to Last.fm. */
+  lastfmName: string;
+  /** The number of Last.fm calls. */
+  calls: number;
+}
+
+export function fetchContext(env: Env, lastfmName: string): FetchContext {
+  return { env, lastfmUser: lastfmName.toLowerCase(), lastfmName, calls: 0 };
+}
+
+/** Gets one page of scrobbles through the Last.fm gate. Throws `GateWait` if the gate has no slot soon. */
+export async function fetchPage(
+  ctx: FetchContext,
+  from: number,
+  to: number,
+  page: number,
+  limit?: number,
+): Promise<RecentTracksPage> {
+  ctx.calls++;
+  const result = await gated("lastfm", () =>
+    getRecentTracks(ctx.env.LASTFM_API_KEY, ctx.lastfmName, from, to, page, limit),
+  );
+  if (!result.ok) throw new GateWait(result);
+  return result.value;
+}
+
+/** The result of a fetch. `seen` and `span` give the listening density in the fetched time. */
+export interface FetchResult {
+  /** The number of workouts that the fetch saved. */
+  saved: number;
+  /** The number of scrobbles in the fetched time, from Last.fm. */
+  seen: number;
+  /** The length of the fetched time, in seconds. */
+  span: number;
+  /** The number of scrobbles in the saved windows. */
+  matched: number;
+}
+
+/** Fetches the scrobbles of one workout window and saves them. */
+export async function fetchWindow(ctx: FetchContext, w: PlanWorkout): Promise<FetchResult> {
+  const first = await fetchPage(ctx, w.start, w.end, 1);
+  const scrobbles = [...first.scrobbles];
+  for (let p = 2; p <= Math.min(first.totalPages, MAX_WINDOW_PAGES); p++) {
+    scrobbles.push(...(await fetchPage(ctx, w.start, w.end, p)).scrobbles);
+  }
+  const matched = await saveWindows(ctx.env.DB, ctx.lastfmUser, [w], scrobbles);
+  return { saved: 1, seen: first.total, span: w.end - w.start + 1, matched: matched.get(w.id)?.length ?? 0 };
+}
+
+/**
+ * Fetches the scrobbles of a range and saves them for each workout of the range.
+ * If the range has more than MAX_RANGE_PAGES pages, the density estimate was wrong.
+ * Then the function fetches each workout window alone.
+ */
+export async function fetchRange(ctx: FetchContext, range: FetchRange): Promise<FetchResult> {
+  if (range.workouts.length === 1) return fetchWindow(ctx, range.workouts[0]);
+  const first = await fetchPage(ctx, range.from, range.to, 1);
+  const span = range.to - range.from + 1;
+  if (first.totalPages > MAX_RANGE_PAGES) {
+    let matched = 0;
+    for (const w of range.workouts) matched += (await fetchWindow(ctx, w)).matched;
+    return { saved: range.workouts.length, seen: first.total, span, matched };
+  }
+  const scrobbles = [...first.scrobbles];
+  for (let p = 2; p <= first.totalPages; p++) {
+    scrobbles.push(...(await fetchPage(ctx, range.from, range.to, p)).scrobbles);
+  }
+  const result = await saveWindows(ctx.env.DB, ctx.lastfmUser, range.workouts, scrobbles);
+  let matched = 0;
+  for (const list of result.values()) matched += list.length;
+  return { saved: range.workouts.length, seen: first.total, span, matched };
+}
+
+export interface ProfileRow {
+  year_total: number;
+  checked_at: number;
+}
+
+export async function readProfile(db: D1Database, lastfmUser: string): Promise<ProfileRow | null> {
+  return db
+    .prepare("SELECT year_total, checked_at FROM lastfm_profiles WHERE lastfm_user = ?")
+    .bind(lastfmUser)
+    .first<ProfileRow>();
+}
+
+export async function saveProfile(db: D1Database, lastfmUser: string, profile: ProfileRow): Promise<void> {
+  await db
+    .prepare("INSERT OR REPLACE INTO lastfm_profiles (lastfm_user, year_total, checked_at) VALUES (?, ?, ?)")
+    .bind(lastfmUser, profile.year_total, profile.checked_at)
+    .run();
+}
+
+/* ---------- Read and delete ---------- */
+
+/** Returns the cached workouts of the user, newest first, with the scrobbles in each fetched window. */
+export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmName: string | null): Promise<WorkoutsResponse> {
+  await ensureSchema(db);
+  const { results: rows } = await db
+    .prepare(
+      `SELECT id, title, start_time, end_time FROM workouts
+       WHERE hevy_user_id = ? AND start_time >= ? ORDER BY start_time DESC LIMIT 1000`,
+    )
+    .bind(hevyUserId, YEAR_START)
+    .all<{ id: string; title: string; start_time: number; end_time: number }>();
+
+  const workouts = new Map<string, WorkoutWithTracks>();
+  for (const r of rows) {
+    workouts.set(r.id, {
+      id: r.id,
+      title: r.title,
+      startTime: r.start_time,
+      endTime: r.end_time,
+      tracksFetched: false,
+      tracks: [],
+    });
+  }
+
+  if (lastfmName) {
+    const lastfmUser = lastfmName.toLowerCase();
+    const [windows, tracks] = await db.batch<Record<string, unknown>>([
+      db
+        .prepare(
+          `SELECT sw.workout_id FROM scrobble_windows sw JOIN workouts w ON w.id = sw.workout_id
+           WHERE sw.lastfm_user = ? AND w.hevy_user_id = ?`,
+        )
+        .bind(lastfmUser, hevyUserId),
+      db
+        .prepare(
+          `SELECT sw.workout_id, s.played_at, s.artist, s.track, s.album
+           FROM scrobble_windows sw
+           JOIN workouts w ON w.id = sw.workout_id
+           JOIN scrobbles s ON s.lastfm_user = sw.lastfm_user AND s.played_at BETWEEN sw.start_time AND sw.end_time
+           WHERE sw.lastfm_user = ? AND w.hevy_user_id = ?
+           ORDER BY s.played_at`,
+        )
+        .bind(lastfmUser, hevyUserId),
+    ]);
+    for (const row of windows.results as { workout_id: string }[]) {
+      const w = workouts.get(row.workout_id);
+      if (w) w.tracksFetched = true;
+    }
+    for (const row of tracks.results as {
+      workout_id: string;
+      played_at: number;
+      artist: string;
+      track: string;
+      album: string | null;
+    }[]) {
+      const track: Track = { playedAt: row.played_at, artist: row.artist, track: row.track, album: row.album };
+      workouts.get(row.workout_id)?.tracks.push(track);
+    }
+  }
+  return { workouts: [...workouts.values()] };
+}
+
+/**
+ * Deletes the cached workouts, windows, sync state, and sync runs of a Hevy user.
+ * Scrobbles stay, because they are public Last.fm data. The maintenance Workflow deletes scrobbles that no window covers.
+ */
+export async function deleteUserData(db: D1Database, hevyUserId: string): Promise<void> {
+  await ensureSchema(db);
+  await db.batch([
+    db
+      .prepare("DELETE FROM scrobble_windows WHERE workout_id IN (SELECT id FROM workouts WHERE hevy_user_id = ?)")
+      .bind(hevyUserId),
+    db.prepare("DELETE FROM workouts WHERE hevy_user_id = ?").bind(hevyUserId),
+    db.prepare("DELETE FROM sync_state WHERE hevy_user_id = ?").bind(hevyUserId),
+    db.prepare("DELETE FROM sync_runs WHERE hevy_user_id = ?").bind(hevyUserId),
+  ]);
+}

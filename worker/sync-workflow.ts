@@ -1,0 +1,287 @@
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from "cloudflare:workers";
+import { ensureSchema, nowSeconds } from "./db";
+import { ApiError } from "./errors";
+import { listWorkoutEvents, type HevyCredential } from "./hevy";
+import {
+  decideFit,
+  densityFromTotal,
+  nextDensity,
+  planRanges,
+  YEAR_START,
+  type FetchRange,
+} from "./scrobble-plan";
+import { unseal } from "./session";
+import {
+  countScrobbles,
+  fetchContext,
+  fetchPage,
+  fetchRange,
+  fetchWindow,
+  finishWorkoutSync,
+  GateWait,
+  MAX_HEVY_PAGES,
+  readProfile,
+  recentWorkouts,
+  saveProfile,
+  saveWorkoutEvents,
+  toPlanWorkout,
+  workoutsNeedingFetch,
+  workoutSyncSince,
+} from "./sync";
+import { finishRun, setRunStatus, type RunResult } from "./sync-runs";
+import type { LastfmFit, RateLimitScope, RetryableCode } from "./types";
+import { gated } from "./upstream-gate";
+
+/**
+ * The sync of one user: all Hevy workouts since the start of the year, then the Last.fm scrobbles in each workout.
+ *
+ * `POST /api/sync` starts one instance for each run. The run continues if the user closes the page.
+ * - Each step writes its data to D1 before it ends. A step that runs again writes the same data.
+ * - Step outputs hold only numbers and IDs. Cloudflare keeps the outputs, and `GET /api/sync/events` reads them.
+ * - When an upstream gate has no slot soon, the run sleeps (see `gatedStep`). A sleeping run does not use a place in the concurrency limit.
+ * - The step names are part of the progress protocol. `reduceSyncEvent` (worker/sync-events.ts) reads them.
+ *
+ * The input holds the Hevy access token, encrypted with SESSION_SECRET and bound to the run ID.
+ * The token is valid for 1 hour. The refresh token is not in the input.
+ */
+export interface SyncParams {
+  hevyUserId: string;
+  /** The Last.fm username, as Last.fm writes it. */
+  lastfmName: string;
+  /** The output of `seal(SESSION_SECRET, syncTokenPurpose(runId), SyncToken)`. */
+  sealed: string;
+}
+
+export interface SyncToken {
+  accessToken: string;
+  /** The expiry time of the access token, in Unix milliseconds. */
+  expiresAt: number;
+}
+
+/** The encryption purpose of the token of a run. A token of one run does not decrypt in a different run. */
+export const syncTokenPurpose = (runId: string) => `sync:${runId}`;
+
+/** The number of recent workouts that the Last.fm check samples. */
+const SAMPLE_SIZE = 3;
+/** The Worker uses a saved Last.fm year total for this number of seconds. */
+const PROFILE_TTL = 24 * 60 * 60;
+/** The maximum number of workouts in one plan. */
+const PLAN_LIMIT = 1000;
+/** The number of ranges in one round. After each round, the run plans again with a better density. */
+const ROUND_RANGES = 12;
+const MAX_ROUNDS = 50;
+/** The number of ranges that the run fetches at the same time. */
+const LASTFM_CONCURRENCY = 3;
+/** A safety limit for the Last.fm calls of one run. */
+const MAX_LASTFM_CALLS = 2000;
+/** The maximum number of waits for a gate in one step, before the run stops. */
+const MAX_GATE_TRIES = 30;
+
+/** The retries for a step that calls an upstream API. They handle temporary errors (for example Last.fm error 8). */
+const UPSTREAM_STEP: WorkflowStepConfig = {
+  retries: { limit: 3, delay: "5 seconds", backoff: "exponential" },
+  timeout: "5 minutes",
+};
+
+/** An error that stops the run with a code. */
+class SyncError extends Error {
+  readonly code: string;
+  constructor(code: string, message = code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The output of a gated step: a value, a wait for the gate, or an error that a retry cannot fix. */
+type StepOut<T> =
+  | { value: T }
+  | { wait: { waitMs: number; scope: RateLimitScope; reason: RetryableCode } }
+  | { fail: { code: string } };
+
+/** Errors that a step retry can fix. Other errors stop the run. */
+function isRetryable(err: unknown): boolean {
+  return !(err instanceof ApiError) || err.code === "upstream_unavailable";
+}
+
+export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
+  async run(event: Readonly<WorkflowEvent<SyncParams>>, step: WorkflowStep): Promise<RunResult> {
+    const runId = event.instanceId;
+    const db = this.env.DB;
+    let result: RunResult;
+    try {
+      result = await this.sync(event.payload, runId, step);
+    } catch (err) {
+      const code = err instanceof SyncError ? err.code : "internal_error";
+      console.error("Sync run failed", code);
+      result = { status: "failed", errorCode: code };
+    }
+    await step.do("finish", async () => {
+      await finishRun(db, runId, result);
+      return { finished: true };
+    });
+    return result;
+  }
+
+  /**
+   * Runs `call` in a step. If the gate has no slot soon, the step ends with the wait time.
+   * Then the run sleeps and runs the call again in a new step.
+   */
+  private async gatedStep<T>(step: WorkflowStep, name: string, call: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; attempt <= MAX_GATE_TRIES; attempt++) {
+      const out = await this.upstreamStep<T>(step, `${name} t${attempt}`, call);
+      if ("value" in out) return out.value;
+      if ("fail" in out) throw new SyncError(out.fail.code);
+      await step.sleep(`wait ${out.wait.scope} ${name} t${attempt}`, Math.max(1000, Math.ceil(out.wait.waitMs)));
+    }
+    throw new SyncError("rate_limited", `The gate had no slot after ${MAX_GATE_TRIES} waits.`);
+  }
+
+  /** Runs one attempt of a gated call in a step. A temporary error that stays after all retries stops the run. */
+  private async upstreamStep<T>(step: WorkflowStep, name: string, call: () => Promise<T>): Promise<StepOut<T>> {
+    try {
+      return (await step.do(name, UPSTREAM_STEP, async () => {
+        try {
+          return { value: await call() } as never;
+        } catch (err) {
+          if (err instanceof GateWait) {
+            const { waitMs, scope, reason } = err.wait;
+            return { wait: { waitMs, scope, reason } } as never;
+          }
+          if (isRetryable(err)) throw err;
+          return { fail: { code: (err as ApiError).code } } as never;
+        }
+      })) as StepOut<T>;
+    } catch {
+      throw new SyncError("upstream_unavailable");
+    }
+  }
+
+  /** Decrypts the Hevy token of the run. Returns null if the token is not valid or expires in less than 10 seconds. */
+  private async credential(sealed: string, runId: string): Promise<HevyCredential | null> {
+    const token = await unseal<SyncToken>(this.env.SESSION_SECRET ?? "", syncTokenPurpose(runId), sealed);
+    if (!token || token.expiresAt - Date.now() < 10_000) return null;
+    return { accessToken: token.accessToken };
+  }
+
+  private async sync(params: SyncParams, runId: string, step: WorkflowStep): Promise<RunResult> {
+    const db = this.env.DB;
+    const { hevyUserId, lastfmName } = params;
+    const lastfmUser = lastfmName.toLowerCase();
+
+    const { since, startedAt } = await step.do("start", async () => {
+      await ensureSchema(db);
+      await setRunStatus(db, runId, "running");
+      return { since: await workoutSyncSince(db, hevyUserId), startedAt: nowSeconds() };
+    });
+
+    /* Hevy: one step for each page of workout events. */
+    let hevyIncomplete = false;
+    let pageCount = 1;
+    for (let page = 1; page <= Math.min(pageCount, MAX_HEVY_PAGES); page++) {
+      const out = await this.gatedStep(step, `hevy p${page}`, async () => {
+        const credential = await this.credential(params.sealed, runId);
+        if (!credential) return { expired: true as const };
+        try {
+          const res = await gated("hevy", () => listWorkoutEvents(credential, since, page));
+          if (!res.ok) throw new GateWait(res);
+          const events = await saveWorkoutEvents(db, hevyUserId, res.value.events ?? []);
+          return { page, pageCount: Math.min(res.value.page_count ?? 0, MAX_HEVY_PAGES), events };
+        } catch (err) {
+          if (err instanceof ApiError && err.code === "session_expired") return { expired: true as const };
+          throw err;
+        }
+      });
+      if ("expired" in out) {
+        hevyIncomplete = true;
+        break;
+      }
+      pageCount = out.pageCount;
+      if (out.events === 0) break;
+    }
+    if (!hevyIncomplete) {
+      await step.do("hevy done", async () => {
+        await finishWorkoutSync(db, hevyUserId, startedAt);
+        return { done: true };
+      });
+    }
+
+    /* The Last.fm check. */
+    let calls = 0;
+    const profile = await this.gatedStep(step, "lastfm total", async () => {
+      const saved = await readProfile(db, lastfmUser);
+      const now = nowSeconds();
+      if (saved && now - saved.checked_at <= PROFILE_TTL) return { yearTotal: saved.year_total, checkedAt: saved.checked_at, calls: 0 };
+      const ctx = fetchContext(this.env, lastfmName);
+      const total = (await fetchPage(ctx, YEAR_START, now, 1, 1)).total;
+      await saveProfile(db, lastfmUser, { year_total: total, checked_at: now });
+      return { yearTotal: total, checkedAt: now, calls: ctx.calls };
+    });
+    calls += profile.calls;
+    if (profile.yearTotal <= 0) return { status: "done", fit: "no_scrobbles", hevyIncomplete };
+
+    const sample = await this.gatedStep(step, "sample", async () => {
+      const ctx = fetchContext(this.env, lastfmName);
+      const counts: number[] = [];
+      for (const row of await recentWorkouts(db, hevyUserId, lastfmUser, SAMPLE_SIZE)) {
+        const w = toPlanWorkout(row);
+        counts.push(row.needs_fetch ? (await fetchWindow(ctx, w)).matched : await countScrobbles(db, lastfmUser, w));
+      }
+      const fit: LastfmFit = decideFit(profile.yearTotal, counts);
+      return { fit, sampled: counts.length, calls: ctx.calls };
+    });
+    calls += sample.calls;
+
+    if (sample.fit === "no_gym_music") {
+      await step.do("ask fit", async () => {
+        await setRunStatus(db, runId, "waiting_fit");
+        return { asked: true };
+      });
+      let proceed = false;
+      try {
+        const answer = await step.waitForEvent<{ continue: boolean }>("fit decision", { type: "fit", timeout: "1 hour" });
+        proceed = answer.payload.continue === true;
+      } catch {
+        // No answer in 1 hour.
+      }
+      if (!proceed) return { status: "stopped", fit: sample.fit, hevyIncomplete };
+      await step.do("fit continue", async () => {
+        await setRunStatus(db, runId, "running");
+        return { continued: true };
+      });
+    }
+
+    /* Scrobbles: rounds of grouped ranges. Each round plans with the density from the ranges that are done. */
+    const yearDensity = densityFromTotal(profile.yearTotal, profile.checkedAt);
+    let seen = 0;
+    let span = 0;
+    for (let round = 1; round <= MAX_ROUNDS; round++) {
+      const density = nextDensity(yearDensity, seen, span);
+      const plan = await step.do(`plan r${round}`, async () => {
+        const rows = await workoutsNeedingFetch(db, hevyUserId, lastfmUser, PLAN_LIMIT);
+        const ranges: FetchRange[] = planRanges(rows.map(toPlanWorkout), density).slice(0, ROUND_RANGES);
+        return { remaining: rows.length, ranges };
+      });
+      if (plan.remaining === 0) break;
+
+      for (let g = 0; g < plan.ranges.length; g += LASTFM_CONCURRENCY) {
+        const group = plan.ranges.slice(g, g + LASTFM_CONCURRENCY);
+        const results = await Promise.all(
+          group.map((range, j) =>
+            this.gatedStep(step, `range r${round}.${g + j}`, async () => {
+              const ctx = fetchContext(this.env, lastfmName);
+              const res = await fetchRange(ctx, range);
+              return { ...res, calls: ctx.calls };
+            }),
+          ),
+        );
+        for (const res of results) {
+          seen += res.seen;
+          span += res.span;
+          calls += res.calls;
+        }
+        if (calls > MAX_LASTFM_CALLS) throw new SyncError("too_many_calls");
+      }
+    }
+    return { status: "done", fit: sample.fit, hevyIncomplete };
+  }
+}
