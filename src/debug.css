@@ -1,0 +1,46 @@
+/* Styles for the debug panel. They do not depend on the styles of the app. */
+.dbg-toggle {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  translate: 0 -50%;
+  writing-mode: vertical-rl;
+  border-right: 0;
+  border-radius: 0.5rem 0 0 0.5rem;
+  opacity: 0.55;
+  z-index: 1000;
+  font: 600 0.8rem/1 system-ui, sans-serif;
+  padding: 0.6rem 0.3rem;
+  border: 1px solid #8886;
+  background: Canvas;
+  color: CanvasText;
+  cursor: pointer;
+}
+
+.dbg {
+  width: min(64rem, 100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  padding: 1rem;
+  border: 1px solid #8886;
+  border-radius: 0.75rem;
+  background: Canvas;
+  color: CanvasText;
+  font: 0.85rem/1.45 system-ui, sans-serif;
+}
+.dbg::backdrop { background: #0008; }
+.dbg header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.dbg h2 { margin: 0; font-size: 1rem; }
+.dbg h3 { margin: 0 0 0.25rem; font-size: 0.85rem; }
+.dbg header button { font: inherit; padding: 0.3rem 0.6rem; border-radius: 0.4rem; cursor: pointer; }
+.dbg ol { margin: 0; padding-left: 1.25rem; }
+.dbg-muted { opacity: 0.65; }
+.dbg-error { color: #c33; }
+.dbg-tops { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin: 0.75rem 0 1rem; }
+.dbg table { width: 100%; border-collapse: collapse; }
+.dbg th, .dbg td { text-align: left; vertical-align: top; padding: 0.25rem 0.5rem; border-bottom: 1px solid #8883; }
+.dbg tbody { border-top: 2px solid #8886; }
+.dbg td:nth-child(-n + 3) { white-space: nowrap; }
+
+@media (max-width: 40rem) {
+  .dbg-tops { grid-template-columns: 1fr; }
+}
