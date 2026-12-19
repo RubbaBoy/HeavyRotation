@@ -1,0 +1,61 @@
+// Renders a share image: Satori lays out the template as SVG, and resvg turns the SVG into a PNG.
+
+import { Resvg } from "@cf-wasm/resvg";
+import satori from "@cf-wasm/satori";
+import bodyBoldExt from "./fonts/archivo-body-bold-latin-ext.bin";
+import bodyBold from "./fonts/archivo-body-bold-latin.bin";
+import bodyExt from "./fonts/archivo-body-latin-ext.bin";
+import body from "./fonts/archivo-body-latin.bin";
+import displayExt from "./fonts/archivo-display-latin-ext.bin";
+import displayFont from "./fonts/archivo-display-latin.bin";
+import stampExt from "./fonts/archivo-stamp-latin-ext.bin";
+import stamp from "./fonts/archivo-stamp-latin.bin";
+import type { SharePalette } from "./palettes";
+import type { ShareCard, ShareFormat } from "./options";
+import { buildCard, SIZE, type ShareData } from "./templates";
+
+const FONTS = [
+  { name: "Archivo Display", data: displayFont, weight: 900 as const },
+  { name: "Archivo Display", data: displayExt, weight: 900 as const },
+  { name: "Archivo Stamp", data: stamp, weight: 800 as const },
+  { name: "Archivo Stamp", data: stampExt, weight: 800 as const },
+  { name: "Archivo", data: body, weight: 500 as const },
+  { name: "Archivo", data: bodyExt, weight: 500 as const },
+  { name: "Archivo", data: bodyBold, weight: 700 as const },
+  { name: "Archivo", data: bodyBoldExt, weight: 700 as const },
+].map((f) => ({ ...f, style: "normal" as const }));
+
+/** Returns the PNG of the card, or null when the data has nothing to show on the card. */
+export async function renderCard(card: ShareCard, format: ShareFormat, palette: SharePalette, data: ShareData): Promise<Uint8Array | null> {
+  const node = buildCard(card, format, palette, data);
+  if (!node) return null;
+  const { width, height } = SIZE[format];
+  // The Node type has the same shape as a React element, which Satori reads.
+  const svg = await satori(node as never, { width, height, fonts: FONTS });
+  const resvg = await Resvg.async(svg, { fitTo: { mode: "width", value: width } });
+  return resvg.render().asPng();
+}
+
+/** The largest album art file that the Worker reads. */
+const MAX_ART_BYTES = 2_000_000;
+const ART_TIMEOUT_MS = 4_000;
+
+/**
+ * Gets the album art as a data URL, or null when it is not available.
+ * Only HTTPS images are read, and a failure gives null, so that the card shows the play count in the hub.
+ */
+export async function fetchArt(url: string | null): Promise<string | null> {
+  if (!url?.startsWith("https://")) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(ART_TIMEOUT_MS) });
+    const type = res.headers.get("content-type") ?? "";
+    if (!res.ok || !/^image\/(jpeg|png)$/.test(type.split(";")[0])) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength > MAX_ART_BYTES) return null;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return `data:${type.split(";")[0]};base64,${btoa(binary)}`;
+  } catch {
+    return null;
+  }
+}

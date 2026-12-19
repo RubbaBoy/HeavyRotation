@@ -152,6 +152,18 @@ Last.fm has no album art for some scrobbles. For these scrobbles, the Worker use
 - The list of workout types (`by-workout.ts`) shows the type with the most workouts first.
 - The genre trend (`trends.ts`) counts the plays of each genre in each week or month. Weeks start on Monday. All buckets use UTC.
 
+### Share images
+
+The Worker renders the share images (`worker/share/`). Satori lays out each template as SVG, and resvg changes the SVG to a PNG. Both run as WebAssembly in the Worker (`@cf-wasm/satori` and `@cf-wasm/resvg`).
+
+- There are five cards: `year`, `genres`, `song`, `artist`, and `workout`. Each card has a `story` layout (1080×1920) and a `square` layout (1080×1080).
+- The palettes are in `worker/share/palettes.ts`. Each palette sets the ground, the text, and the five plate colors. The app shows the same list as swatches.
+- The song card gets the album art of the top song (from Last.fm or Deezer) and puts it in the hub. If the art does not load in 4 seconds, the hub shows the play count.
+- Satori cannot use variable fonts. Thus, `worker/share/fonts/` holds static Archivo fonts as `.bin` files, which the Worker bundles as binary data.
+- Satori does not put text on a curve or make text smaller to fit. Thus, `worker/share/metrics.ts` holds the width of each character. The templates use it to fit the headings and to put each rim letter on the circle.
+
+To make the fonts and `metrics.ts` again after a change to `public/fonts`, run `scripts/share-fonts.py`. The script gives the steps at the top of the file.
+
 ### Rate limits
 
 The `UpstreamGate` Durable Object (`worker/upstream-gate.ts`) controls all calls to Hevy, Last.fm, and Deezer, for all users and all locations:
@@ -210,6 +222,7 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 | `GET /api/stats` | Returns the totals and the top 5 genres, artists, and songs of the cached workouts (`StatsResponse`). |
 | `GET /api/stats/workouts` | Returns the top 5 artists of each workout type, with the most frequent type first (`WorkoutArtistsResponse`). |
 | `GET /api/trends/genres` | Query `bucket` (`week` or `month`, default `month`), `top` (1 to 10, default 5), and `genres` (1 to 10 names, separated by commas). Returns the plays of each genre in each bucket (`GenreTrendResponse`). |
+| `GET /api/share/:card` | `card` is `year`, `genres`, `song`, `artist`, or `workout`. Query `format` (`story` or `square`, default `story`), `palette` (a palette ID, default `concrete`), and for `workout` the `workout` index in `/api/stats/workouts` (default 0). Returns a PNG. Returns 404 if the card has no data. |
 
 Each error response has the body `{ error: { code, message } }`. The shared types are in `worker/types.ts`. The browser client is in `src/api.ts`.
 

@@ -12,7 +12,7 @@ Delegated: a React and Vite SPA. A Cloudflare Worker serves the SPA through the 
 
 The Worker runs on the Workers Paid plan. A Cloudflare Workflow does the sync on the server, so the user can close the page during a sync. A Durable Object controls the rate of all calls to Hevy, Last.fm, and Deezer.
 
-The core experience is a layered deck of cards that the user moves with gestures. React has the most complete gesture and animation libraries for this, for example Motion. Satori on Workers renders the share images on the server from JSX templates. Cloudflare D1 caches the workouts, the scrobbles, and the computed Wrapped results.
+The core experience is a layered deck of cards that the user moves with gestures. React has the most complete gesture and animation libraries for this, for example Motion. Satori on Workers renders the share images on the server from templates. Cloudflare D1 caches the workouts, the scrobbles, and the computed Wrapped results.
 
 ## Users
 

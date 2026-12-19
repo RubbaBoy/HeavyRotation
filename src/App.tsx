@@ -42,7 +42,7 @@ const isNotConnected = (err: unknown) => err instanceof ApiRequestError && err.c
 /** The text for a run that finished without a Wrapped. Null means that the run gives a Wrapped. */
 function endText(s: SyncSnapshot): string | null {
   if (s.status === "failed") return SYNC_ERROR_TEXT[s.error ?? ""] ?? "The sync failed. Try again.";
-  if (s.status === "cancelled") return "You cancelled the sync. Start it again when you are ready.";
+  if (s.status === "cancelled") return "You canceled the sync. Start it again when you are ready.";
   if (s.status === "stopped") return "The sync stopped before the music fetch.";
   if (s.fit === "no_scrobbles") return `This Last.fm account has no scrobbles in ${YEAR}.`;
   return null;

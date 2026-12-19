@@ -5,6 +5,7 @@ import FitName from "../components/FitName";
 import GenreTimeline from "../components/GenreTimeline";
 import LoadedBar from "../components/LoadedBar";
 import PlateStack from "../components/PlateStack";
+import ShareSheet from "./ShareSheet";
 import { plateFor, plural } from "../plates";
 import { longPointLabel } from "../trend-format";
 import { tapEnabled } from "../tap-setting";
@@ -26,7 +27,7 @@ interface CardDef {
   id: string;
   /** The name of the card for screen readers. */
   title: string;
-  /** The ground colour of the card. */
+  /** The ground color of the card. */
   ground: string;
   ink: string;
   body: ReactNode;
@@ -74,7 +75,7 @@ function peakOf(trend: GenreTrendResponse) {
 const songRows = (items: RankedSong[]) =>
   items.slice(1).map((s, i) => ({ key: `${s.artist}-${s.name}`, rank: i + 1, main: s.name, sub: s.artist, plays: s.plays }));
 
-function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconnect, restart }: DeckProps & { restart: () => void }): CardDef[] {
+function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconnect, restart, share }: DeckProps & { restart: () => void; share: () => void }): CardDef[] {
   const { totals, topGenres, topArtists, topSongs } = stats;
   const cards: CardDef[] = [];
 
@@ -317,10 +318,13 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
           {plural(totals.plays, "song")} across {plural(totals.workoutsWithMusic, "workout")}.
         </p>
         <div className="card-actions">
-          <button type="button" className="bar-button" onClick={restart}>
-            Play it again
+          <button type="button" className="bar-button" onClick={share}>
+            Share my year
           </button>
           <div className="card-actions__row">
+            <button type="button" className="text-button" onClick={restart}>
+              Play it again
+            </button>
             <button type="button" className="text-button" onClick={onSyncAgain}>
               Sync again
             </button>
@@ -346,8 +350,10 @@ export default function Deck(props: DeckProps) {
   const [drag, setDrag] = useState<number | null>(null);
   const start = useRef<{ x: number; y: number; t: number; id: number } | null>(null);
 
+  const [sharing, setSharing] = useState(false);
   const restart = useCallback(() => setIndex(0), []);
-  const cards = buildCards({ ...props, restart });
+  const share = useCallback(() => setSharing(true), []);
+  const cards = buildCards({ ...props, restart, share });
   const last = cards.length - 1;
 
   const go = useCallback((delta: number) => setIndex((i) => Math.max(0, Math.min(last, i + delta))), [last]);
@@ -452,6 +458,9 @@ export default function Deck(props: DeckProps) {
           Next
         </button>
       </nav>
+      {sharing && (
+        <ShareSheet stats={props.stats} workoutArtists={props.workoutArtists} year={props.year} onClose={() => setSharing(false)} />
+      )}
     </main>
   );
 }

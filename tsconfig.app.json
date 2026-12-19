@@ -22,5 +22,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "worker/types.ts"]
+  "include": ["src", "worker/types.ts", "worker/share/options.ts", "worker/share/palettes.ts"]
 }

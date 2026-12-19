@@ -1,11 +1,11 @@
 /**
  * The plate system. Rank sets the plate: rank 1 is the red 25 kg plate, rank 5 is the white 5 kg plate.
- * The colours follow the colour code of competition bumper plates.
+ * The colors follow the color code of competition bumper plates.
  */
 export interface PlateStyle {
-  /** The CSS custom property of the plate colour. */
+  /** The CSS custom property of the plate color. */
   color: string;
-  /** The CSS custom property of the text colour on the plate. */
+  /** The CSS custom property of the text color on the plate. */
   ink: string;
   name: string;
   kg: number;

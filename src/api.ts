@@ -15,6 +15,8 @@ import type {
 } from "../worker/types";
 
 export type * from "../worker/types";
+import type { ShareCard, ShareFormat } from "../worker/share/options";
+export type { ShareCard, ShareFormat };
 
 export class ApiRequestError extends Error {
   readonly code: string;
@@ -241,4 +243,32 @@ export function watchSync(onSnapshot: (snapshot: SyncSnapshot) => void, onError:
     if (source.readyState === EventSource.CLOSED) onError();
   };
   return () => source.close();
+}
+
+/* ---------- Share images ---------- */
+
+export interface ShareImageParams {
+  card: ShareCard;
+  format: ShareFormat;
+  /** A palette ID from worker/share/palettes.ts. */
+  palette: string;
+  /** For the workout card: the index of the workout type in `getWorkoutArtists`. */
+  workout?: number;
+}
+
+/** The URL of a share image (see worker/share). */
+export function shareImageUrl({ card, format, palette, workout }: ShareImageParams): string {
+  const query = new URLSearchParams({ format, palette });
+  if (card === "workout") query.set("workout", String(workout ?? 0));
+  return `/api/share/${card}?${query}`;
+}
+
+/** Gets a share image as a PNG blob. */
+export async function getShareImage(params: ShareImageParams, signal?: AbortSignal): Promise<Blob> {
+  const res = await fetch(shareImageUrl(params), { signal });
+  if (!res.ok) {
+    const err = ((await res.json().catch(() => null)) as ApiErrorBody | null)?.error;
+    throw new ApiRequestError(res.status, err?.code ?? "network_error", err?.message ?? `Request failed (${res.status}).`, err?.retryAfter, err?.scope);
+  }
+  return res.blob();
 }

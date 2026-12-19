@@ -82,7 +82,7 @@ export type LastfmFit = "ok" | "no_scrobbles" | "no_gym_music";
  * - "done": the run is complete.
  * - "stopped": the user stopped the run at the fit question, or did not answer in 1 hour.
  * - "failed": the run stopped because of an error. See `errorCode`.
- * - "cancelled": the user cancelled the run.
+ * - "cancelled": the user canceled the run.
  */
 export type SyncStatus = "queued" | "running" | "waiting_fit" | "done" | "stopped" | "failed" | "cancelled";
 

@@ -6,7 +6,7 @@ interface PlateStackProps {
   count: number;
   /** One unit of text. The component repeats it to fill the rim of the largest plate. */
   rimText?: string;
-  /** The content of the hub at the centre, for example a count or album art. */
+  /** The content of the hub at the center, for example a count or album art. */
   hub?: ReactNode;
   /** Set to true when the hub content is text, so that the spindle does not cover it. */
   hubIsText?: boolean;

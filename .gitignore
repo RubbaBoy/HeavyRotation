@@ -31,3 +31,6 @@ dist-ssr
 .env*
 !.env.example
 .cloudflare/
+
+# The Python environment for scripts/share-fonts.py
+.venv-fonts/

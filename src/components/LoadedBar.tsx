@@ -9,7 +9,7 @@ interface LoadedBarProps {
 
 /**
  * A barbell seen from the side, loaded with one plate for each entry.
- * The plate height shows the plays of the entry, relative to the first entry. The colour shows the rank.
+ * The plate height shows the plays of the entry, relative to the first entry. The color shows the rank.
  */
 export default function LoadedBar({ plays, label }: LoadedBarProps) {
   const items = plays.slice(0, 5);

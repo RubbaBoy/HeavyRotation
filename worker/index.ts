@@ -13,6 +13,9 @@ import { consumeState, endSession, issueState, readSession, redirectUri, startSe
 import { getLastfmUser } from "./lastfm";
 import { asRetryable, clientIp, take } from "./limits";
 import { seal } from "./session";
+import { findPalette } from "./share/palettes";
+import { fetchArt, renderCard } from "./share/render";
+import { SHARE_CARDS, SHARE_FORMATS, type ShareCard, type ShareFormat } from "./share/options";
 import { deleteUserData, readWorkouts } from "./sync";
 import { initialSnapshot, reduceSyncEvent, sameSnapshot, TERMINAL_STATUSES, type SyncEvent } from "./sync-events";
 import { deleteRun, finishRun, insertRun, latestRun, queuePosition, runIds } from "./sync-runs";
@@ -425,6 +428,49 @@ app.get("/trends/genres", async (c) => {
   return c.json<GenreTrendResponse>(
     computeGenreTrend(workouts, { bucket, top: topCount, genres: names, from: YEAR_START, now: nowSeconds() }),
   );
+});
+
+/* ---------- Share images ---------- */
+
+/** The year of the Wrapped. The share images show it. */
+const WRAPPED_YEAR = new Date(YEAR_START * 1000).getUTCFullYear();
+
+/**
+ * A PNG of one deck card, to share.
+ * Query: `format` (story or square), `palette` (an ID from worker/share/palettes.ts), and for the workout card `workout` (the index in `/api/stats/workouts`).
+ */
+app.get("/share/:card", async (c) => {
+  const card = c.req.param("card");
+  const { format = "story", palette: paletteId = "concrete", workout: workoutIndex = "0" } = c.req.query();
+  if (!SHARE_CARDS.includes(card as ShareCard)) {
+    throw new ApiError("invalid_request", 400, `card must be one of ${SHARE_CARDS.join(", ")}.`);
+  }
+  if (!SHARE_FORMATS.includes(format as ShareFormat)) {
+    throw new ApiError("invalid_request", 400, `format must be one of ${SHARE_FORMATS.join(", ")}.`);
+  }
+  const palette = findPalette(paletteId);
+  if (!palette) throw new ApiError("invalid_request", 400, "palette is not a known palette.");
+  const index = Number(workoutIndex);
+  if (!Number.isInteger(index) || index < 0 || index > 100) {
+    throw new ApiError("invalid_request", 400, "workout must be a whole number from 0 to 100.");
+  }
+
+  const user = await requireLimitedHevyUser(c);
+  const lastfm = lastfmName(c);
+  const { workouts } = await readWorkouts(c.env.DB, user.userId, lastfm);
+  const stats = computeStats(workouts);
+  const png = await renderCard(card as ShareCard, format as ShareFormat, palette, {
+    year: WRAPPED_YEAR,
+    user: user.username,
+    stats,
+    workout: card === "workout" ? (computeWorkoutArtists(workouts)[index] ?? null) : null,
+    songArt: card === "song" ? await fetchArt(stats.topSongs[0]?.imageUrl ?? null) : null,
+  });
+  if (!png) throw new ApiError("not_found", 404, "This card has no data to share.");
+  return c.body(png.slice().buffer, 200, {
+    "Content-Type": "image/png",
+    "Cache-Control": "private, max-age=300",
+  });
 });
 
 /* ---------- Errors and unknown routes ---------- */
