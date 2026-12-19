@@ -8,9 +8,9 @@ web
 
 ## Stack
 
-Delegated: a React and Vite SPA. A Cloudflare Worker serves the SPA through the Cloudflare Vite plugin. The same Worker does Hevy OAuth, calls the Hevy and Last.fm APIs, and renders the share images.
+Delegated: a React and Vite SPA. A Cloudflare Worker serves the SPA through the Cloudflare Vite plugin. The same Worker does Hevy OAuth, calls the Hevy, Last.fm, and Deezer APIs, and renders the share images.
 
-The Worker runs on the Workers Paid plan. A Cloudflare Workflow does the sync on the server, so the user can close the page during a sync. A Durable Object controls the rate of all calls to Hevy and Last.fm.
+The Worker runs on the Workers Paid plan. A Cloudflare Workflow does the sync on the server, so the user can close the page during a sync. A Durable Object controls the rate of all calls to Hevy, Last.fm, and Deezer.
 
 The core experience is a layered deck of cards that the user moves with gestures. React has the most complete gesture and animation libraries for this, for example Motion. Satori on Workers renders the share images on the server from JSX templates. Cloudflare D1 caches the workouts, the scrobbles, and the computed Wrapped results.
 
@@ -66,7 +66,8 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
     - Ask only for the necessary scopes.
     - Keep secrets out of client code and out of logs.
     - Do not imply that Hevy endorses the app.
-- **Music:** Last.fm only. The recent-tracks history has pages, and each scrobble has a timestamp. "Now playing" entries have no timestamp, so the app ignores them. Last.fm does not supply genres directly. The app gives one genre to each artist from the Last.fm top tags of the artist. It uses the method and the genre list of the beets `lastgenre` plugin with its default settings. For example, Knocked Loose is "Metalcore" and MARiMARi is "J-Pop".
+- **Music:** the listening history comes from Last.fm only. The recent-tracks history has pages, and each scrobble has a timestamp. "Now playing" entries have no timestamp, so the app ignores them. Last.fm does not supply genres directly. The app gives one genre to each artist from the Last.fm top tags of the artist. It uses the method and the genre list of the beets `lastgenre` plugin with its default settings. For example, Knocked Loose is "Metalcore" and MARiMARi is "J-Pop".
+  - **Album art:** the app uses the Last.fm album art. When Last.fm has no album art for a scrobble, the app gets the album art from the public Deezer API. It searches the album first. It searches the track if the scrobble has no album name, or if the album search finds nothing.
 - **Matching:** a scrobble counts for a workout if its timestamp is in the start–end window of the workout. A window is a maximum of 4 hours long.
 - **Time window:** one calendar year.
 - **Data handling:** the Worker uses Hevy credentials to get data. It does not keep credentials beyond one sync run.
@@ -75,11 +76,11 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
   - Cloudflare keeps the state of a sync run, with the encrypted token, for a maximum of 1 day. When a user disconnects Hevy, the Worker deletes the sync runs of that user.
   - D1 holds no credentials. The refresh token is only in the cookie.
   - The Last.fm username is in an HttpOnly cookie.
-  - Cloudflare D1 caches only the necessary data. For each workout, it keeps the ID, the title, and the times. For each scrobble, it keeps the time, the artist, the track, the album, and the URL of the album art. For each artist, it keeps the Last.fm top tags, for all users. It also caches the computed Wrapped. Thus, a share link can open the Wrapped again.
+  - Cloudflare D1 caches only the necessary data. For each workout, it keeps the ID, the title, and the times. For each scrobble, it keeps the time, the artist, the track, the album, and the URL of the album art. For each artist, it keeps the Last.fm top tags, for all users. For each album or track without Last.fm album art, it keeps the result of the Deezer search, for all users. It also caches the computed Wrapped. Thus, a share link can open the Wrapped again.
   - The Worker gets the scrobbles for time ranges that can contain more than one workout. It stores only the scrobbles in workout windows. It discards all other scrobbles.
   - When a user disconnects Hevy, the Worker deletes the cached workouts of that user.
   - Each hour, the Worker gets the scrobbles again for recent workouts, because Last.fm can receive scrobbles late.
-- **Rate limits:** one global gate limits the calls to Hevy and Last.fm for all users. The Worker also limits the requests of each user and of each IP address. When a limit stops the sync, the UI shows a waiting state and the sync continues automatically. When many users sync at the same time, the UI shows the position of the user in a queue.
+- **Rate limits:** one global gate limits the calls to Hevy, Last.fm, and Deezer for all users. The Worker also limits the requests of each user and of each IP address. When a limit stops the sync, the UI shows a waiting state and the sync continues automatically. When many users sync at the same time, the UI shows the position of the user in a queue.
 - **Share images:** 9:16 story (1080×1920) and 1:1 square.
 - **Experience:** a layered deck of cards that the user swipes, with animated transitions. The experience must be smooth and clean on mobile.
 - **Not decided:**

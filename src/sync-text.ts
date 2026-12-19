@@ -4,6 +4,7 @@ import { HEVY_CALLBACK_ERRORS, type RateLimitScope, type SyncSnapshot, type Wait
 const SCOPE_LABELS: Record<RateLimitScope, string> = {
   hevy: "Waiting for Hevy",
   lastfm: "Waiting for Last.fm",
+  deezer: "Waiting for Deezer",
   user: "Waiting for your request limit to reset",
   anon: "Waiting for your network's request limit to reset",
 };
@@ -33,7 +34,10 @@ export function progressText(s: SyncSnapshot | null): { head: string; detail: st
   if (s.phase === "music")
     return { head: "Matching music", detail: s.total ? `${s.done} of ${s.total} workouts` : "Planning the music fetch…" };
   if (s.phase === "genres")
-    return { head: "Sorting genres", detail: s.total ? `${s.done} of ${s.total} artists` : "Finding genres…" };
+    return {
+      head: "Sorting genres and covers",
+      detail: s.total ? `${s.done} of ${s.total} artists and albums` : "Finding genres and album art…",
+    };
   return { head: "Finishing", detail: "Almost there…" };
 }
 

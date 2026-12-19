@@ -1,5 +1,5 @@
 import type { RunResult } from "./sync-runs";
-import type { RateLimitScope, SyncPhase, SyncRun, SyncSnapshot, SyncStatus } from "./types";
+import type { RateLimitScope, SyncPhase, SyncProgress, SyncRun, SyncSnapshot, SyncStatus } from "./types";
 
 /**
  * Converts the events of a sync Workflow instance (`instance.subscribe()`) to snapshots for the client.
@@ -16,6 +16,8 @@ import type { RateLimitScope, SyncPhase, SyncRun, SyncSnapshot, SyncStatus } fro
  * - "lastfm total t{n}", "sample t{n}": the check phase.
  * - "plan r{round}", "range r{round}.{i} t{n}": the music phase.
  * - "genre plan r{round}", "genre r{round}.{i} t{n}": the genres phase.
+ * - "art plan r{round}", "art r{round}.{i} t{n}": the art phase. It runs at the same time as the genres phase,
+ *   so the snapshot shows the two phases as the "genres" phase with the sum of the progress.
  * - "wait {scope} {step}": a sleep for an upstream gate.
  * - "finish": the end of the run.
  */
@@ -43,6 +45,7 @@ function phaseOf(stepName: string): SyncPhase | null {
   if (stepName.startsWith("lastfm total") || stepName.startsWith("sample")) return "check";
   if (stepName.startsWith("plan r") || stepName.startsWith("range r")) return "music";
   if (stepName.startsWith("genre ")) return "genres";
+  if (stepName.startsWith("art ")) return "genres";
   if (stepName === "finish") return "finish";
   return null;
 }
@@ -51,10 +54,34 @@ function scopeOf(stepName: string): RateLimitScope {
   return phaseOf(stepName) === "workouts" ? "hevy" : "lastfm";
 }
 
+/**
+ * True for a step or a sleep of the art phase. The art phase runs at the same time as the genres phase.
+ * Its waits do not show in the snapshot, because the genres phase can continue during a Deezer wait.
+ */
+function isArt(stepName: string): boolean {
+  return stepName.startsWith("art ") || stepName.startsWith("wait deezer ");
+}
+
+const EMPTY_PARTS: NonNullable<SyncSnapshot["parts"]> = { genres: { done: 0, total: 0 }, art: { done: 0, total: 0 } };
+
+/** Changes the progress of one part of the genres phase. `done` and `total` become the sums of the parts. */
+function withPart(s: SyncSnapshot, part: "genres" | "art", change: (p: SyncProgress) => SyncProgress): SyncSnapshot {
+  const parts = { ...(s.parts ?? EMPTY_PARTS) };
+  parts[part] = change(parts[part]);
+  return {
+    ...s,
+    parts,
+    done: parts.genres.done + parts.art.done,
+    total: parts.genres.total + parts.art.total,
+  };
+}
+
 /** Sets the phase. A new phase starts its progress at 0. */
 function withPhase(s: SyncSnapshot, phase: SyncPhase | null): SyncSnapshot {
   if (!phase || phase === s.phase) return s;
-  return { ...s, phase, done: 0, total: 0 };
+  const next: SyncSnapshot = { ...s, phase, done: 0, total: 0 };
+  delete next.parts;
+  return next;
 }
 
 /** The `value` of a gated step output, if the output has one. */
@@ -74,17 +101,21 @@ export function reduceSyncEvent(s: SyncSnapshot, e: SyncEvent): SyncSnapshot {
       return s.status === "queued" ? { ...s, status: "running", position: undefined } : s;
     case "step_started":
     case "attempt_started":
+      if (isArt(stepName)) return withPhase(s, phaseOf(stepName));
       return { ...withPhase(s, phaseOf(stepName)), wait: null };
     case "attempt_errored": {
+      if (isArt(stepName)) return s;
       const delay = num(e.retryDelayMs);
       if (delay <= 0) return s;
       return { ...s, wait: { until: e.timestamp + delay, scope: scopeOf(stepName), reason: "upstream_unavailable" } };
     }
     case "sleep_started": {
+      if (isArt(stepName)) return s;
       const scope: RateLimitScope = stepName.startsWith("wait hevy") ? "hevy" : "lastfm";
       return { ...s, wait: { until: e.timestamp + num(e.durationMs), scope, reason: "rate_limited" } };
     }
     case "sleep_completed":
+      if (isArt(stepName)) return s;
       return { ...s, wait: null };
     case "step_completed":
       return stepCompleted(s, stepName, e.output);
@@ -116,7 +147,11 @@ export function reduceSyncEvent(s: SyncSnapshot, e: SyncEvent): SyncSnapshot {
 
 function stepCompleted(s: SyncSnapshot, stepName: string, output: unknown): SyncSnapshot {
   const next = withPhase(s, phaseOf(stepName));
-  if (stepName.startsWith("plan r") || stepName.startsWith("genre plan r")) {
+  if (stepName.startsWith("genre plan r") || stepName.startsWith("art plan r")) {
+    const remaining = num((output as { remaining?: unknown } | null)?.remaining);
+    return withPart(next, stepName.startsWith("art") ? "art" : "genres", (p) => ({ ...p, total: p.done + remaining }));
+  }
+  if (stepName.startsWith("plan r")) {
     const remaining = num((output as { remaining?: unknown } | null)?.remaining);
     return { ...next, total: next.done + remaining };
   }
@@ -131,7 +166,10 @@ function stepCompleted(s: SyncSnapshot, stepName: string, output: unknown): Sync
     return fit === "ok" || fit === "no_gym_music" || fit === "no_scrobbles" ? { ...next, fit } : next;
   }
   if (stepName.startsWith("range r")) return { ...next, done: next.done + num(value.saved) };
-  if (stepName.startsWith("genre r")) return { ...next, done: next.done + num(value.done) };
+  if (stepName.startsWith("genre r") || stepName.startsWith("art r")) {
+    const done = num(value.done);
+    return withPart(next, stepName.startsWith("art") ? "art" : "genres", (p) => ({ ...p, done: p.done + done }));
+  }
   return next;
 }
 

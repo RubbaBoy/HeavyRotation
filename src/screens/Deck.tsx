@@ -1,11 +1,13 @@
 // The story deck. The user swipes the top card away, taps the left or right edge, or uses the arrow keys.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import type { GenreTrendResponse, RankedItem, RankedSong, StatsResponse, WorkoutArtists } from "../api";
+import FitName from "../components/FitName";
 import GenreTimeline from "../components/GenreTimeline";
 import LoadedBar from "../components/LoadedBar";
 import PlateStack from "../components/PlateStack";
 import { plateFor, plural } from "../plates";
 import { longPointLabel } from "../trend-format";
+import { tapEnabled } from "../tap-setting";
 
 interface DeckProps {
   stats: StatsResponse;
@@ -37,7 +39,7 @@ function RunnerUps({ items }: { items: { key: string; rank: number; main: string
     <ol className="runners">
       {items.map((it) => (
         <li key={it.key}>
-          <span className="runners__plate" style={{ background: plateFor(it.rank).color, color: plateFor(it.rank).ink }}>
+          <span className="mini-plate" style={{ background: plateFor(it.rank).color, color: plateFor(it.rank).ink }}>
             {plateFor(it.rank).kg}
           </span>
           <span className="runners__text">
@@ -151,10 +153,14 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
           <ul className="legend legend--plays">
             {topGenres.map((g, i) => (
               <li key={g.name}>
-                <span className="legend__chip" style={{ background: plateFor(i).color }} aria-hidden="true" />
-                <span className="legend__kg">{plateFor(i).kg}</span>
+                <span className="mini-plate legend__plate" style={{ background: plateFor(i).color, color: plateFor(i).ink }} aria-hidden="true">
+                  {plateFor(i).kg}
+                </span>
                 <span className="legend__name">{g.name}</span>
                 <span className="num">{g.plays}</span>
+                <span className="legend__share" aria-hidden="true">
+                  <span style={{ width: `${(g.plays / topGenres[0].plays) * 100}%`, background: plateFor(i).color }} />
+                </span>
               </li>
             ))}
           </ul>
@@ -191,7 +197,7 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
       ink: "var(--on-green)",
       body: (
         <div className="card-body">
-          <h2 className="display display--name">{top.name}</h2>
+          <FitName name={top.name} className="display display--name" />
           <PlateStack
             count={1}
             motion="drop"
@@ -228,7 +234,7 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
             rimText={`${top.name} · ${top.artist} · `.toUpperCase()}
             hub={top.imageUrl ? <img className="hub-art" src={top.imageUrl} alt="" /> : undefined}
           />
-          <h2 className="display display--name">{top.name}</h2>
+          <FitName name={top.name} className="display display--name" />
           <p className="card-lede">
             {top.artist}. Your most played song: <span className="num">{plural(top.plays, "play")}</span>.
           </p>
@@ -248,7 +254,7 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
       ink: "var(--steel)",
       body: (
         <div className="card-body">
-          <h2 className="display display--name">{w.title}</h2>
+          <FitName name={w.title} className="display display--name" />
           <p className="card-lede">
             {plural(w.workouts, "session")}, {plural(w.plays, "song")}. {top.name} carried the bar.
           </p>
@@ -380,6 +386,7 @@ export default function Deck(props: DeckProps) {
     setDrag(null);
     if (Math.abs(dx) < 8 && Math.abs(e.clientY - s.y) < 8) {
       // A tap: the left third goes back, the rest goes forward.
+      if (!tapEnabled()) return;
       const box = e.currentTarget.getBoundingClientRect();
       go(e.clientX - box.left < box.width / 3 ? -1 : 1);
       return;

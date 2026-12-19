@@ -3,17 +3,18 @@ import { ApiError } from "./errors";
 import type { RateLimitScope, RetryableCode } from "./types";
 
 /**
- * The global rate limit for the calls to Hevy and Last.fm.
+ * The global rate limit for the calls to Hevy, Last.fm, and Deezer.
  *
  * All calls come from the Worker, so all users share the limits of each API:
  * - Hevy permits 1,000 requests in 5 minutes for each IP address.
  * - Last.fm permits 5 requests each second for each IP address, averaged over 5 minutes.
+ * - Deezer permits 50 requests in 5 seconds for each IP address.
  *
  * There is one `UpstreamGate` Durable Object for each API. Each call to an API first reserves a slot in its gate.
  * The gate spaces the slots with a token bucket (GCRA), so the count is exact for all Cloudflare locations.
- * After an upstream rate limit (a Hevy 429 or Last.fm error 29), the gate gives no slots until a cooldown ends.
+ * After an upstream rate limit (a Hevy 429, Last.fm error 29, or Deezer error 4), the gate gives no slots until a cooldown ends.
  */
-export type UpstreamApi = "hevy" | "lastfm";
+export type UpstreamApi = "hevy" | "lastfm" | "deezer";
 
 interface GateConfig {
   /** The time between two calls at the steady rate. */
@@ -29,6 +30,8 @@ const CONFIG: Record<UpstreamApi, GateConfig> = {
   hevy: { intervalMs: 334, burst: 10, baseBackoff: 60 },
   // 4 calls each second.
   lastfm: { intervalMs: 250, burst: 8, baseBackoff: 30 },
+  // 5 calls each second: half of the Deezer limit.
+  deezer: { intervalMs: 200, burst: 10, baseBackoff: 30 },
 };
 /** The maximum cooldown. Hevy counts in windows of 5 minutes. */
 const MAX_BACKOFF = 300;
@@ -69,7 +72,7 @@ interface Cooldown {
 
 export class UpstreamGate extends DurableObject<Env> {
   /** The theoretical arrival time of each API. The bucket is in memory: after an eviction, it starts full, which is safe. */
-  private tat: Record<UpstreamApi, number> = { hevy: 0, lastfm: 0 };
+  private tat: Record<UpstreamApi, number> = { hevy: 0, lastfm: 0, deezer: 0 };
   private cooldown: Partial<Record<UpstreamApi, Cooldown>> = {};
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -109,7 +112,7 @@ export type Gated<T> =
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** True if the error is a rate limit response from Hevy or Last.fm. */
+/** True if the error is a rate limit response from the API. */
 function isUpstreamRateLimit(err: unknown, api: UpstreamApi): boolean {
   return err instanceof ApiError && err.code === "rate_limited" && err.scope === api;
 }

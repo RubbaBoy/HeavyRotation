@@ -20,11 +20,11 @@ export type ApiErrorCode =
 
 /**
  * The limit that stopped a request:
- * - "hevy" and "lastfm": the shared limit for calls to that API.
+ * - "hevy", "lastfm", and "deezer": the shared limit for calls to that API.
  * - "user": the limit for one Hevy user.
  * - "anon": the limit for one IP address, on routes without a verified identity.
  */
-export type RateLimitScope = "hevy" | "lastfm" | "user" | "anon";
+export type RateLimitScope = "hevy" | "lastfm" | "deezer" | "user" | "anon";
 
 /** The body of each API response that does not have a 2xx status. */
 export interface ApiErrorBody {
@@ -120,16 +120,26 @@ export interface SyncWait {
 }
 
 /** The state of a sync run. `GET /api/sync/events` sends one snapshot each time that the state changes. */
+export interface SyncProgress {
+  done: number;
+  total: number;
+}
+
 export interface SyncSnapshot {
   status: SyncStatus;
   phase: SyncPhase;
-  /** Workouts: the Hevy pages that are done. Music: the workouts that are done. Genres: the artists that are done. */
+  /**
+   * Workouts: the Hevy pages that are done. Music: the workouts that are done.
+   * Genres: the artists and the Deezer searches for album art that are done (see `parts`).
+   */
   done: number;
   /**
    * Workouts: the number of Hevy pages. Music: the number of workouts in the scrobble sync.
-   * Genres: the number of artists that need tags. 0 if not known yet.
+   * Genres: the number of artists that need tags, plus the number of Deezer searches. 0 if not known yet.
    */
   total: number;
+  /** Genres: the progress of the tags and the album art. They run at the same time. `done` and `total` are the sums. */
+  parts?: { genres: SyncProgress; art: SyncProgress };
   wait: SyncWait | null;
   fit: LastfmFit | null;
   hevyIncomplete: boolean;
@@ -145,7 +155,7 @@ export interface Track {
   artist: string;
   track: string;
   album: string | null;
-  /** The URL of the album art on a Last.fm image host, or null. */
+  /** The URL of the album art, or null. It is on a Last.fm image host, or on a Deezer image host if Last.fm has no album art. */
   imageUrl: string | null;
   /** The genre of the artist (see worker/genres), or null if the artist has no tags yet or no tag is a genre. */
   genre: string | null;

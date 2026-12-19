@@ -28,6 +28,7 @@ export class ApiError extends Error {
 const SCOPE_MESSAGES: Record<RateLimitScope, string> = {
   hevy: "Hevy is busy. The request continues automatically.",
   lastfm: "Last.fm is busy. The request continues automatically.",
+  deezer: "Deezer is busy. The request continues automatically.",
   user: "Too many requests from your account. The request continues automatically.",
   anon: "Too many requests from your network. Try again shortly.",
 };
@@ -44,11 +45,11 @@ export function rateLimited(scope: RateLimitScope, retryAfter: number): ApiError
 export const UNAVAILABLE_WAIT = 10;
 
 /**
- * Makes an `upstream_unavailable` error for a temporary failure of Hevy or Last.fm (a 5xx status, a timeout, or a network error).
+ * Makes an `upstream_unavailable` error for a temporary failure of Hevy, Last.fm, or Deezer (a 5xx status, a timeout, or a network error).
  * Without `retryAfter`, the error is for the Worker: the Worker can try the call again. With `retryAfter`, the error is for the client.
  */
-export function upstreamUnavailable(scope: "hevy" | "lastfm", retryAfter?: number): ApiError {
-  const name = scope === "hevy" ? "Hevy" : "Last.fm";
+export function upstreamUnavailable(scope: "hevy" | "lastfm" | "deezer", retryAfter?: number): ApiError {
+  const name = { hevy: "Hevy", lastfm: "Last.fm", deezer: "Deezer" }[scope];
   return new ApiError("upstream_unavailable", 503, `${name} had a temporary error. The request continues automatically.`, {
     retryAfter,
     scope,

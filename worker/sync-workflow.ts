@@ -14,6 +14,8 @@ import { unseal } from "./session";
 import {
   artistsNeedingTags,
   countScrobbles,
+  artNeedingLookup,
+  fetchDeezerArt,
   fetchArtistTags,
   fetchContext,
   fetchPage,
@@ -29,6 +31,7 @@ import {
   toPlanWorkout,
   workoutsNeedingFetch,
   workoutSyncSince,
+  type ArtKey,
 } from "./sync";
 import { finishRun, setRunStatus, type RunResult } from "./sync-runs";
 import type { LastfmFit, RateLimitScope, RetryableCode } from "./types";
@@ -85,6 +88,14 @@ const GENRE_ROUND_ARTISTS = 24;
 const GENRE_STEP_ARTISTS = 8;
 /** The limit for the `artist.getTopTags` calls of one run. At the limit, the genres phase stops, and the next sync continues it. */
 const MAX_TAG_CALLS = 1000;
+/** The maximum number of Deezer searches that one plan of the art phase counts. */
+const ART_PLAN_LIMIT = 1000;
+/** The number of Deezer searches in one round of the art phase. */
+const ART_ROUND_SEARCHES = 30;
+/** The number of Deezer searches in one step of the art phase. */
+const ART_STEP_SEARCHES = 10;
+/** The limit for the Deezer calls of one run. At the limit, the art phase stops, and the next sync continues it. */
+const MAX_ART_CALLS = 500;
 /** The maximum number of waits for a gate in one step, before the run stops. */
 const MAX_GATE_TRIES = 30;
 
@@ -294,11 +305,17 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
       }
     }
 
-    try {
-      await this.genres(step, hevyUserId, lastfmName);
-    } catch (err) {
-      // The genres are not necessary for the scrobbles. The next sync gets the tags that are missing.
-      console.warn("Genres phase stopped", err instanceof SyncError ? err.code : "internal_error");
+    // The genres phase uses the Last.fm gate, and the art phase uses the Deezer gate. Thus, they run at the same time.
+    // They are not necessary for the scrobbles. An error does not stop the run, and the next sync gets the missing data.
+    const [genres, art] = await Promise.allSettled([
+      this.genres(step, hevyUserId, lastfmName),
+      this.art(step, hevyUserId, lastfmName),
+    ]);
+    if (genres.status === "rejected") {
+      console.warn("Genres phase stopped", genres.reason instanceof SyncError ? genres.reason.code : "internal_error");
+    }
+    if (art.status === "rejected") {
+      console.warn("Art phase stopped", art.reason instanceof SyncError ? art.reason.code : "internal_error");
     }
     return { status: "done", fit: sample.fit, hevyIncomplete };
   }
@@ -331,6 +348,38 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
         );
         for (const res of results) tagCalls += res.calls;
       }
+    }
+  }
+
+  /**
+   * The art phase: the Deezer album art of the scrobbles in the windows of the user that have no Last.fm album art.
+   * It searches the album first. It searches the track if the scrobble has no album name, or if the album search found nothing.
+   * All users share the results.
+   */
+  private async art(step: WorkflowStep, hevyUserId: string, lastfmName: string): Promise<void> {
+    const db = this.env.DB;
+    const lastfmUser = lastfmName.toLowerCase();
+    let artCalls = 0;
+    for (let round = 1; artCalls < MAX_ART_CALLS; round++) {
+      const plan = await step.do(`art plan r${round}`, async () => {
+        const keys = await artNeedingLookup(db, hevyUserId, lastfmUser, ART_PLAN_LIMIT);
+        const next = keys.slice(0, ART_ROUND_SEARCHES);
+        const chunks: ArtKey[][] = [];
+        for (let i = 0; i < next.length; i += ART_STEP_SEARCHES) chunks.push(next.slice(i, i + ART_STEP_SEARCHES));
+        return { remaining: keys.length, chunks };
+      });
+      if (plan.remaining === 0) break;
+
+      const results = await Promise.all(
+        plan.chunks.map((keys, j) =>
+          this.gatedStep(step, `art r${round}.${j}`, async () => {
+            const ctx = fetchContext(this.env, lastfmName);
+            const done = await fetchDeezerArt(ctx, keys);
+            return { done, calls: ctx.calls };
+          }),
+        ),
+      );
+      for (const res of results) artCalls += res.calls;
     }
   }
 }

@@ -1,4 +1,5 @@
 import { clip, ensureSchema, MAX_TEXT, nowSeconds } from "./db";
+import { searchAlbumArt, searchTrackArt } from "./deezer";
 import { ApiError } from "./errors";
 import { artistGenre } from "./genres";
 import type { HevyWorkoutEvent } from "./hevy";
@@ -228,7 +229,7 @@ export interface FetchContext {
   lastfmUser: string;
   /** The name to send to Last.fm. */
   lastfmName: string;
-  /** The number of Last.fm calls. */
+  /** The number of upstream calls (Last.fm, or Deezer in the album art functions). */
   calls: number;
 }
 
@@ -387,6 +388,126 @@ export async function fetchArtistTags(ctx: FetchContext, artists: string[]): Pro
   return artists.length;
 }
 
+/* ---------- Album art ---------- */
+
+/**
+ * The Worker searches Deezer again after this number of seconds, if the last search found no album art.
+ * A found cover does not expire: the Deezer image URLs contain a hash of the image, so they do not change.
+ */
+const ART_MISS_TTL = 30 * 24 * 60 * 60;
+
+/**
+ * One Deezer search. `title` is the album name for "album", and the track name for "track".
+ * The Worker searches the track when the scrobble has no album name, or when the album search found no album art.
+ */
+export interface ArtKey {
+  kind: "album" | "track";
+  artist: string;
+  title: string;
+}
+
+/**
+ * The SQL for the searches that the scrobbles in `{source}` need. `{source}` is a subquery with the columns artist, album, and track
+ * of scrobbles that have no Last.fm album art. Parameters: ?1 is now, ?2 is the limit.
+ * A search is necessary if it has no `deezer_art` row, or if its row is a failed search that is older than ART_MISS_TTL.
+ * Searches that were never done come first.
+ */
+const artLookupSql = (source: string) => `
+  WITH src AS (${source}),
+  wanted AS (
+    SELECT 'album' AS kind, artist, album AS title FROM src WHERE album IS NOT NULL AND album != ''
+    UNION
+    SELECT 'track', src.artist, src.track FROM src
+      LEFT JOIN deezer_art da ON da.kind = 'album' AND da.artist = src.artist AND da.title = src.album
+      WHERE src.track != '' AND (src.album IS NULL OR src.album = '' OR (da.artist IS NOT NULL AND da.image_url IS NULL))
+  )
+  SELECT wanted.kind, wanted.artist, wanted.title FROM wanted
+  LEFT JOIN deezer_art d ON d.kind = wanted.kind AND d.artist = wanted.artist AND d.title = wanted.title
+  WHERE d.artist IS NULL OR (d.image_url IS NULL AND d.fetched_at < ?1 - ${ART_MISS_TTL})
+  ORDER BY d.artist IS NOT NULL, wanted.kind, wanted.artist, wanted.title LIMIT ?2`;
+
+/** Returns the Deezer searches that the scrobbles in the fetched windows of the user need. */
+export async function artNeedingLookup(
+  db: D1Database,
+  hevyUserId: string,
+  lastfmUser: string,
+  limit: number,
+): Promise<ArtKey[]> {
+  const { results } = await db
+    .prepare(
+      artLookupSql(`
+        SELECT DISTINCT s.artist, s.album, s.track
+        FROM scrobble_windows sw
+        JOIN workouts w ON w.id = sw.workout_id
+        JOIN scrobbles s ON s.lastfm_user = sw.lastfm_user AND s.played_at BETWEEN sw.start_time AND sw.end_time
+        WHERE sw.lastfm_user = ?3 AND w.hevy_user_id = ?4 AND s.image_url IS NULL AND s.artist != ''`),
+    )
+    .bind(nowSeconds(), limit, lastfmUser, hevyUserId)
+    .all<ArtKey>();
+  return results;
+}
+
+/** Returns the Deezer searches that the scrobbles of all users need. The maintenance Workflow uses it. */
+export async function artMissingLookup(db: D1Database, limit: number): Promise<ArtKey[]> {
+  const { results } = await db
+    .prepare(
+      artLookupSql(`
+        SELECT DISTINCT artist, album, track FROM scrobbles
+        WHERE image_url IS NULL AND artist != ''`),
+    )
+    .bind(nowSeconds(), limit)
+    .all<ArtKey>();
+  return results;
+}
+
+/**
+ * Does each Deezer search through the Deezer gate, and saves the result for all users. Throws `GateWait` if the gate has no slot soon.
+ * It skips searches with a current result, so a step can run again without new calls for the searches that are done.
+ * Returns the number of searches that are done.
+ */
+export async function fetchDeezerArt(ctx: FetchContext, keys: ArtKey[]): Promise<number> {
+  const db = ctx.env.DB;
+  const now = nowSeconds();
+  const fresh = new Set<string>();
+  const id = (k: ArtKey) => `${k.kind}\u0000${k.artist}\u0000${k.title}`;
+  if (keys.length > 0) {
+    const rows = await db.batch<{ image_url: string | null; fetched_at: number }>(
+      keys.map((k) =>
+        db
+          .prepare("SELECT image_url, fetched_at FROM deezer_art WHERE kind = ? AND artist = ? AND title = ?")
+          .bind(k.kind, k.artist, k.title),
+      ),
+    );
+    keys.forEach((k, i) => {
+      const row = rows[i]?.results[0];
+      if (row && (row.image_url !== null || row.fetched_at >= now - ART_MISS_TTL)) fresh.add(id(k));
+    });
+  }
+  for (const k of keys) {
+    if (fresh.has(id(k))) continue;
+    ctx.calls++;
+    let imageUrl: string | null;
+    try {
+      const search = k.kind === "album" ? searchAlbumArt : searchTrackArt;
+      const result = await gated("deezer", () => search(k.artist, k.title));
+      if (!result.ok) throw new GateWait(result);
+      imageUrl = result.value && result.value.length <= MAX_TEXT ? result.value : null;
+    } catch (err) {
+      // Deezer rejected this request. Save a failed search. The search gets a new try after ART_MISS_TTL.
+      if (!(err instanceof ApiError && err.code === "upstream_error")) throw err;
+      imageUrl = null;
+    }
+    await db
+      .prepare(
+        `INSERT INTO deezer_art (kind, artist, title, image_url, fetched_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (kind, artist, title) DO UPDATE SET image_url = excluded.image_url, fetched_at = excluded.fetched_at`,
+      )
+      .bind(k.kind, k.artist, k.title, imageUrl, nowSeconds())
+      .run();
+  }
+  return keys.length;
+}
+
 /** Converts the stored tags of an artist to a genre. Returns null if the artist has no tags yet or no tag is a genre. */
 function genreFromTags(json: string | null): string | null {
   if (!json) return null;
@@ -453,11 +574,13 @@ export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmNam
         .bind(lastfmUser, hevyUserId),
       db
         .prepare(
-          `SELECT sw.workout_id, s.played_at, s.artist, s.track, s.album, s.image_url, a.tags
+          `SELECT sw.workout_id, s.played_at, s.artist, s.track, s.album, COALESCE(s.image_url, da.image_url, dt.image_url) AS image_url, a.tags
            FROM scrobble_windows sw
            JOIN workouts w ON w.id = sw.workout_id
            JOIN scrobbles s ON s.lastfm_user = sw.lastfm_user AND s.played_at BETWEEN sw.start_time AND sw.end_time
            LEFT JOIN artist_tags a ON a.artist = s.artist
+           LEFT JOIN deezer_art da ON da.kind = 'album' AND da.artist = s.artist AND da.title = s.album
+           LEFT JOIN deezer_art dt ON dt.kind = 'track' AND dt.artist = s.artist AND dt.title = s.track
            WHERE sw.lastfm_user = ? AND w.hevy_user_id = ?
            ORDER BY s.played_at`,
         )

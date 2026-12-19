@@ -1,6 +1,13 @@
 // Sample data for design previews in development only. Open the app with `?preview=deck` or `?preview=sync`.
 import type { GenreTrendResponse, StatsResponse, SyncSnapshot, WorkoutArtists } from "./api";
 
+/** A generated square picture that stands in for album art in the preview. */
+const SAMPLE_ART =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#1d4ed8"/><circle cx="30" cy="70" r="42" fill="#f2c200"/><rect x="52" y="8" width="40" height="40" fill="#d7263d"/></svg>',
+  );
+
 export const SAMPLE_STATS: StatsResponse = {
   totals: { plays: 3480, workoutsWithMusic: 214 },
   topGenres: [
@@ -18,7 +25,7 @@ export const SAMPLE_STATS: StatsResponse = {
     { name: "A Fifth Sample Act With A Long Name", plays: 76, lastPlayedAt: 0 },
   ],
   topSongs: [
-    { name: "Sample Song Title", artist: "Sample Artist One", plays: 41, lastPlayedAt: 0, imageUrl: null, genre: "metal" },
+    { name: "Sample Song Title", artist: "Sample Artist One", plays: 41, lastPlayedAt: 0, imageUrl: SAMPLE_ART, genre: "metal" },
     { name: "Second Sample Song", artist: "The Second Sample", plays: 37, lastPlayedAt: 0, imageUrl: null, genre: "hip-hop" },
     { name: "Third", artist: "Third Example Band", plays: 30, lastPlayedAt: 0, imageUrl: null, genre: "punk" },
     { name: "Fourth Sample Track", artist: "Fourth", plays: 22, lastPlayedAt: 0, imageUrl: null, genre: "house" },

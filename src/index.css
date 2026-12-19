@@ -389,14 +389,52 @@ button {
   min-width: 4.6ch;
   color: var(--ink-soft);
 }
+/* Each genre row: a rank plate, the name and the count, then a bar that compares the plays with the top genre. */
 .legend--plays li {
-  border-bottom: 1.5px solid color-mix(in srgb, currentColor 30%, transparent);
-  padding-bottom: 0.3rem;
+  display: grid;
+  grid-template-columns: 2.1rem 1fr auto;
+  grid-template-rows: auto 6px;
+  column-gap: 0.7rem;
+  row-gap: 0.3rem;
+  align-items: center;
+  padding-bottom: 0.15rem;
 }
-.legend--plays .legend__kg {
-  min-width: 2ch;
-  color: inherit;
-  opacity: 0.75;
+/* A small rank plate with the kg number on it. The genre legend and the ranked lists use it. */
+.mini-plate {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border-radius: 50%;
+  font-weight: 800;
+  font-stretch: 100%;
+  font-size: 0.8rem;
+  box-shadow: inset 0 0 0 1.5px var(--plate-edge);
+}
+.mini-plate::after {
+  content: "";
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--groove);
+}
+.legend__plate {
+  grid-row: 1 / span 2;
+}
+.legend__share {
+  grid-column: 2 / span 2;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  overflow: hidden;
+}
+.legend__share > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--plate-edge);
 }
 .legend__name {
   flex: 1;
@@ -671,18 +709,6 @@ button {
   display: flex;
   align-items: center;
   gap: 0.7rem;
-}
-.runners__plate {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 2.1rem;
-  height: 2.1rem;
-  border-radius: 50%;
-  font-weight: 900;
-  font-stretch: 62%;
-  font-size: 0.95rem;
-  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 0%, rgb(0 0 0 / 0.16)), 0 3px 6px -2px rgb(0 0 0 / 0.35);
 }
 .runners__text {
   flex: 1;

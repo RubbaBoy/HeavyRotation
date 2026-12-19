@@ -19,7 +19,7 @@ The stack is a React and Vite SPA. A Cloudflare Worker (`worker/`, with Hono) se
 The Worker uses these Cloudflare features:
 
 - Workflows: the sync run (`worker/sync-workflow.ts`) and the hourly maintenance run (`worker/maintenance-workflow.ts`).
-- A Durable Object: the global rate gate for Hevy and Last.fm (`worker/upstream-gate.ts`).
+- A Durable Object: the global rate gate for Hevy, Last.fm, and Deezer (`worker/upstream-gate.ts`).
 - D1: the cache (`worker/db.ts`).
 - Rate limiting bindings, Smart Placement, and Workers Logs and Traces.
 
@@ -91,13 +91,17 @@ The sync runs on the server as a Workflow (`SyncWorkflow`). The user can close t
 4. If the sample has no music, the run waits up to 1 hour for the decision of the user (`POST /api/sync/continue`).
 5. The run gets the scrobbles of the workouts in rounds. It puts workouts that are near in time into one Last.fm request (`worker/scrobble-plan.ts`). It stores only the scrobbles in workout windows.
 6. After each round, the run uses the scrobble density that it saw to plan smaller ranges where necessary.
-7. The run gets the Last.fm top tags of each artist in the scrobbles that has no tags (see [Genres](#genres)).
+7. The run does two phases at the same time, because they use different rate gates:
+   - The genres phase gets the Last.fm top tags of each artist in the scrobbles that has no tags (see [Genres](#genres)).
+   - The art phase gets the Deezer album art for the scrobbles that have no Last.fm album art (see [Album art](#album-art)).
 
 More information:
 
 - If the Hevy access token expires during the run, the run stops the Hevy phase. It then gets the scrobbles of the cached workouts and sets `hevyIncomplete`.
 - A run stops with the code `too_many_calls` after 2,000 Last.fm calls for scrobbles.
 - The genres phase stops after 1,000 `artist.getTopTags` calls. An error in the genres phase does not stop the run. The next sync gets the missing tags.
+- The art phase stops after 500 Deezer calls. An error in the art phase does not stop the run. The next sync gets the missing album art.
+- The UI shows the two phases as one step. The progress is the sum of the artists and the Deezer searches. The UI does not show the Deezer waits.
 - `GET /api/sync/events` sends the progress as server-sent events. Each event is a `SyncSnapshot` (`worker/types.ts`). `worker/sync-events.ts` makes the snapshots from the Workflow events.
 - The Worker sends only snapshots to the browser, never the raw Workflow events.
 - Cloudflare starts a maximum of 8 sync runs at the same time. The other runs wait in a queue, and the UI shows the position of the user in the queue.
@@ -106,7 +110,8 @@ The `MaintenanceWorkflow` runs at 17 minutes after each hour:
 
 - It gets the scrobbles again for workouts that ended 1 to 48 hours ago, if the last fetch was less than 1 hour after the workout ended. This adds scrobbles that Last.fm received late.
 - It gets the top tags of a maximum of 40 artists that have no tags.
-- At 03:00 UTC, it deletes scrobbles that no workout uses, artist tags that no scrobble uses, and Last.fm profiles and sync runs that are older than 30 days.
+- It does a maximum of 40 Deezer searches for scrobbles that have no Last.fm album art and no Deezer search result. The tags and the searches run at the same time.
+- At 03:00 UTC, it deletes scrobbles that no workout uses, and artist tags and failed Deezer searches that no scrobble uses. It also deletes Last.fm profiles and sync runs that are older than 30 days.
 - At 03:00 UTC, it also marks active runs that are older than 6 hours as `failed`.
 
 ### Genres
@@ -120,6 +125,20 @@ Each artist has one genre. The Worker uses the method of the beets `lastgenre` p
 - The `artist_tags` table keeps the tags of each artist for 90 days. All users share the tags.
 - The Worker makes the genre from the tags when it reads the data. Thus, a new `genres.txt` applies without new Last.fm calls.
 - The beets MIT license applies to `genres.txt` and `aliases.ts`. See `worker/genres/NOTICE.md`.
+
+### Album art
+
+Last.fm has no album art for some scrobbles. For these scrobbles, the Worker uses the album art from the public Deezer API (`worker/deezer.ts`). The Deezer API needs no key.
+
+1. If the scrobble has an album name, the Worker searches Deezer albums with the artist name and the album name (`search/album`).
+2. If the scrobble has no album name, or the album search finds no match, the Worker searches Deezer tracks with the artist name and the track name (`search/track`).
+3. The Worker compares the names of each result with the names of the scrobble. The comparison ignores case, accents, punctuation, and edition suffixes such as "(Deluxe Edition)". A track also matches on its short title, without a version such as "(Remix)".
+4. The Worker keeps the 1000×1000 cover of the first result that matches. For a track, this is the cover of its album. The URL must be on the Deezer image host.
+
+- The `deezer_art` table keeps the result of each search for all users. Thus, no user does the same search again.
+- A found cover does not expire, because the Deezer image URLs do not change. The daily cleanup does not delete found covers.
+- A failed search gets a new try after 30 days, because Deezer adds new releases.
+- The order of the album art is: Last.fm, then the Deezer album search, then the Deezer track search.
 
 ### Analytics
 
@@ -135,16 +154,17 @@ Each artist has one genre. The Worker uses the method of the beets `lastgenre` p
 
 ### Rate limits
 
-The `UpstreamGate` Durable Object (`worker/upstream-gate.ts`) controls all calls to Hevy and Last.fm, for all users and all locations:
+The `UpstreamGate` Durable Object (`worker/upstream-gate.ts`) controls all calls to Hevy, Last.fm, and Deezer, for all users and all locations:
 
 | API | Rate | Burst |
 | --- | --- | --- |
 | Hevy | 3 calls a second | 10 calls |
 | Last.fm | 4 calls a second | 8 calls |
+| Deezer | 5 calls a second | 10 calls |
 
 - If the next free slot is less than 10 seconds away, the caller waits for it. Otherwise, the sync step sleeps until the slot.
-- If Hevy or Last.fm sends a rate limit response, the gate stops all calls to that API. The pause is 60 seconds for Hevy and 30 seconds for Last.fm. The pause doubles for each subsequent rate limit response, to a maximum of 300 seconds.
-- The Workflow tries a step again after a temporary error of Hevy or Last.fm: a 5xx status, Last.fm error 8, 11, or 16, a timeout, or a network error. It tries 3 more times, with a delay of 5 seconds that doubles each time.
+- If an API sends a rate limit response, the gate stops all calls to that API. The pause is 60 seconds for Hevy, and 30 seconds for Last.fm and Deezer. The pause doubles for each subsequent rate limit response, to a maximum of 300 seconds.
+- The Workflow tries a step again after a temporary error of an API: a 5xx status, Last.fm error 8, 11, or 16, a timeout, or a network error. It tries 3 more times, with a delay of 5 seconds that doubles each time.
 - The UI shows each wait as a countdown.
 
 The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit the API routes:

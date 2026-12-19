@@ -3,7 +3,7 @@
  *
  * Rules:
  * - Use prepared statements with `.bind()` for each query. Do not put values into SQL text.
- * - Write only data that the Worker got from Hevy or Last.fm. Do not write values from the request body.
+ * - Write only data that the Worker got from Hevy, Last.fm, or Deezer. Do not write values from the request body.
  * - Store only the fields that the app shows or derives values from. Cut each string to MAX_TEXT characters.
  *
  * Times are Unix seconds. Last.fm usernames are lowercase.
@@ -69,6 +69,17 @@ const SCHEMA = [
     artist TEXT PRIMARY KEY,
     tags TEXT NOT NULL,
     fetched_at INTEGER NOT NULL
+  )`,
+  // The results of Deezer searches for album art, for all users (see fetchDeezerArt in worker/sync.ts). The Worker searches
+  // only for scrobbles that have no Last.fm album art. `kind` is "album" or "track". `artist` is the name exactly as in `scrobbles.artist`.
+  // `title` is `scrobbles.album` for "album", and `scrobbles.track` for "track". `image_url` is NULL if Deezer has no match.
+  `CREATE TABLE IF NOT EXISTS deezer_art (
+    kind TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    image_url TEXT,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, artist, title)
   )`,
 ];
 
