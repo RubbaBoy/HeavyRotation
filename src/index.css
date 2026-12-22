@@ -61,7 +61,6 @@
   background: var(--concrete);
   color: var(--ink);
   font: 500 1rem/1.4 "Archivo", system-ui, sans-serif;
-  font-stretch: 100%;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   caret-color: var(--plate-red);

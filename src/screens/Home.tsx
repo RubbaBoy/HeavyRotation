@@ -184,7 +184,7 @@ export default function Home(props: HomeProps) {
         {action}
         <p className="fine">
           {step === "hevy"
-            ? "You need a Hevy account and a Last.fm account that scrobbles your music. Heavy Rotation reads your workouts. It adds an image to a workout only when you select “Add to Hevy”. Unofficial; not affiliated with Hevy."
+            ? "You need a Hevy account and a Last.fm account to track music. Heavy Rotation does not modify workouts unless with explicit permission. Unofficial; not affiliated with Hevy."
             : step === "lastfm"
               ? "We read your public scrobbles and keep only the songs played during workouts."
               : `Your ${YEAR} is the full year as a story. Your last workout gives square images for your Hevy post.`}

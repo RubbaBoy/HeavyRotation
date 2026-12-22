@@ -31,10 +31,14 @@ const RIM_LENGTH = 2 * Math.PI * RIM_R;
 /** The approximate number of rim characters that fill the circumference at the rim font size. */
 const RIM_CHARS = 84;
 
-/** Repeats the unit until the text is approximately as long as the rim. */
+/**
+ * Repeats the unit until the text is approximately as long as the rim.
+ * The text ends with a no-break space, because SVG removes a normal space at the end of the text.
+ * Thus, the gap where the end of the text meets its start is equal to the other gaps.
+ */
 function fillRim(unit: string): string {
   const times = Math.max(1, Math.round(RIM_CHARS / unit.length));
-  return unit.repeat(times).trimEnd();
+  return unit.repeat(times).trimEnd() + "\u00A0";
 }
 
 /** A face-on stack of competition plates that also reads as a record. Each plate has a stamped weight mark. */
