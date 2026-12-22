@@ -16,7 +16,7 @@ The core experience is a layered deck of cards that the user moves with gestures
 
 ## Users
 
-The users are Hevy users who listen to music when they train and who scrobble to Last.fm. They use the app at the end of the year. They want a personal review of their workout music, and an image to share.
+The users are Hevy users who listen to music when they train and who scrobble to Last.fm. They use the app at the end of the year. They want a personal review of their workout music, and an image to share. They also use the app after a workout, to get images of the music of that workout for their Hevy post.
 
 Heavy Rotation is public and unofficial. Each user must have:
 
@@ -33,6 +33,8 @@ Hevy records workouts. Last.fm records listening. Neither service knows the musi
 4. It ends with images that the user can share.
 
 This document calls the result a "Wrapped".
+
+Heavy Rotation also makes images of one workout. The user picks a workout of the year, most often the last workout, and gets 3 to 5 square images of the music of that workout. The user saves the images, or adds an image to the workout in Hevy. The app asks the user to confirm each image before it posts the image. Hevy keeps a maximum of 3 images and videos for one workout. The app shows which images the workout has from the app, and it does not offer the button for a full workout. The user can remove an image in Hevy, so the app asks Hevy for the number of images when the user selects the workout or comes back to the app. For this, the app gets only the most recent workouts, so the user does not need a full Wrapped.
 
 Success: a user goes from the landing page to a complete Wrapped with little effort, enjoys the cards, and shares at least one image.
 
@@ -55,7 +57,7 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
 ## Capabilities and Constraints
 
 - **Hevy:** the public API (`api.hevyapp.com`). Each workout has a start time, an end time, exercises, and sets.
-  - **OAuth:** an OAuth app at developers.hevy.com/apps, with a client ID, a client secret, and the `read-workout` scope. The app uses OAuth only.
+  - **OAuth:** an OAuth app at developers.hevy.com/apps, with a client ID, a client secret, and the `modify-workout` scope. This scope lets the app read the workouts and add an image to a workout. The app uses OAuth only.
     - Users of an *approved* integration do not need Hevy Pro.
     - Before Hevy approves the app, the app works for 10 accounts only. Hevy approval is necessary before launch.
     - An access token is valid for 1 hour. Each refresh token is single-use.
@@ -82,6 +84,8 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
   - Each hour, the Worker gets the scrobbles again for recent workouts, because Last.fm can receive scrobbles late.
 - **Rate limits:** one global gate limits the calls to Hevy, Last.fm, and Deezer for all users. The Worker also limits the requests of each user and of each IP address. When a limit stops the sync, the UI shows a waiting state and the sync continues automatically. When many users sync at the same time, the UI shows the position of the user in a queue.
 - **Share images:** 9:16 story (1080×1920) and 1:1 square.
+- **Workout images:** 1:1 square only, because the user adds them to a Hevy workout. The cards are the genres of the workout, the artist lineup, the setlist, the album art grid, and the most repeated song. The album art grid shows only the albums that have art, and only if the workout has one or more. The last card shows only if a song has 2 or more plays. The user picks what the images are optimized for. "Feed" is the default: the images show the title, the date, the duration, and the username of the workout. "Sharing" is for the share screen of Hevy: Hevy writes the duration, the volume, and the records on the image there, so the images do not show this data and keep that space clear. The images do not connect a song to an exercise, because Hevy does not record the time of a set.
+  - **Fonts:** the images use the Archivo fonts, which have Latin characters only. For other characters, for example Greek, Japanese, and symbols, the Worker gets a Noto font from Google Fonts. The request to Google Fonts holds only those characters, not the full text.
 - **Experience:** a layered deck of cards that the user swipes, with animated transitions. The experience must be smooth and clean on mobile.
 - **Not decided:**
   - The cache retention period.

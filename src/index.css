@@ -205,6 +205,21 @@ button {
 .bar-button--light:hover {
   background: var(--steel-hover);
 }
+/* The second action on a concrete ground: the bar button as an ink outline. */
+.bar-button--outline {
+  background: none;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 3px var(--ink);
+}
+.bar-button--outline:hover {
+  background: var(--ink-wash);
+}
+.bar-button--outline:disabled {
+  background: none;
+  color: var(--ink-soft);
+  box-shadow: inset 0 0 0 3px var(--ink-soft);
+  opacity: 0.55;
+}
 .text-button {
   border: 0;
   background: none;
@@ -1565,5 +1580,274 @@ button {
     animation-name: load-fade;
     animation-duration: 240ms;
     animation-timing-function: linear;
+  }
+}
+
+/* ---------- Workout images ---------- */
+
+.home__modes {
+  display: grid;
+  gap: 0.6rem;
+}
+.session {
+  display: grid;
+  align-content: start;
+  gap: 1.25rem;
+}
+.session__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+.session__head .display {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.session__pick {
+  min-width: 0;
+}
+.workout-field {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.workout-field .field-label {
+  padding: 0;
+}
+/* The row above the strip: the month buttons scroll to the side in one line, and the page buttons stay at the end. */
+.workout-jump {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: -0.4rem;
+}
+.workout-jump__months {
+  flex: 1;
+  display: flex;
+  gap: 0.75rem;
+  min-width: 0;
+  margin-inline: -6px;
+  padding-inline: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workout-jump .text-button {
+  flex: none;
+}
+/* The page buttons are for a mouse. A touch screen scrolls the strip with a swipe. */
+.workout-jump__page {
+  display: none;
+  gap: 0.75rem;
+  margin-left: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .workout-jump__page {
+    display: flex;
+  }
+}
+/* The strip scrolls to the side, from edge to edge of the screen column. The padding keeps the focus ring of a tile in view. */
+.workout-strip {
+  display: flex;
+  gap: 0.5rem;
+  margin: -6px calc(-1 * var(--gutter));
+  padding: 6px var(--gutter);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--gutter);
+  scrollbar-width: thin;
+  scrollbar-color: var(--rail) transparent;
+}
+.workout-tile {
+  position: relative;
+  flex: none;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.3rem;
+  width: 9.25rem;
+  min-height: 6.5rem;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background: var(--steel);
+  padding: 0.65rem 0.7rem;
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+.workout-tile:hover {
+  background: var(--steel-hover);
+}
+.workout-tile__date {
+  font-weight: 800;
+  font-stretch: 75%;
+  font-size: 0.8125rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.workout-tile__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.workout-tile__songs {
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: var(--ink-soft);
+}
+.workout-tile:has(:checked) {
+  background: var(--ink);
+  color: var(--steel);
+}
+.workout-tile:has(:checked) .workout-tile__songs {
+  color: var(--concrete);
+}
+.workout-tile:has(:focus-visible) {
+  outline: 3px solid var(--plate-blue);
+  outline-offset: 3px;
+}
+/* A workout with no songs has no images, so its tile is not a choice. */
+.workout-tile:has([aria-disabled="true"]) {
+  border-color: var(--rail);
+  background: none;
+  color: var(--ink-soft);
+  cursor: default;
+}
+.workout-tile--more {
+  place-content: center;
+  border-style: dashed;
+  background: none;
+  font-weight: 700;
+  font-size: 0.9375rem;
+  text-align: center;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.workout-tile--more:hover {
+  background: var(--ink-wash);
+}
+.session__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  margin-top: 0.25rem;
+}
+.session__empty {
+  font-weight: 600;
+  font-size: 1.0625rem;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+.session__cards {
+  display: grid;
+  gap: 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.session-card__frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 18px 30px -18px rgb(0 0 0 / 0.55), 0 2px 4px rgb(0 0 0 / 0.12);
+}
+.session-card__frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.session-card__bar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 0.35rem;
+}
+/* The name takes the free space, so the buttons stay together at the end of the row. */
+.session-card__name,
+.session-card__ask {
+  flex: 1;
+}
+.session-card__ask {
+  font-weight: 700;
+  font-size: 0.9375rem;
+  line-height: 1.25;
+}
+.session-card__status:empty {
+  display: none;
+}
+.session-card__name {
+  font-weight: 800;
+  font-stretch: 75%;
+  font-size: 0.875rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+/* On a phone, the swatches are one row that scrolls to the side, so that the first image starts higher. The padding keeps the focus ring in view. */
+@media (max-width: 30rem) {
+  .session .share-swatches {
+    display: flex;
+    gap: 0.5rem;
+    margin: -6px calc(-1 * var(--gutter));
+    padding: 6px var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .session .share-swatch {
+    flex: none;
+    width: 4.25rem;
+  }
+}
+/* The text buttons of this screen are 44px high, for touch. */
+.session .text-button {
+  min-height: 2.75rem;
+}
+/* The bar stays fixed to the bottom at each width. It has one button and a message line, in the width of the screen column. */
+.session .share-actions {
+  height: calc(5.5rem + env(safe-area-inset-bottom));
+}
+.session__bar {
+  position: fixed;
+  grid-template-columns: minmax(0, 30rem);
+  justify-content: center;
+  justify-items: center;
+  padding: 0.75rem var(--gutter) calc(0.25rem + env(safe-area-inset-bottom));
+  background: var(--concrete);
+  box-shadow: 0 -1px 0 var(--ink-rule);
+}
+.session__hint {
+  margin: 0.5rem 0 0;
+  max-width: 34rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.session__bar .share-note {
+  grid-column: 1;
+  padding-block: 0.5rem;
+}
+/* Without a message, the note has no height. */
+.session__bar .share-note:empty {
+  padding: 0;
+}
+.session__bar:has(.share-note:empty) {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 52rem) {
+  .session {
+    max-width: 52rem;
+  }
+  .session__cards {
+    grid-template-columns: 1fr 1fr;
   }
 }

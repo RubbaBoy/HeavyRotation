@@ -2,7 +2,7 @@
 // Satori does not put text on a curve. Thus, each rim character is a separate element that turns around the center.
 
 import { FONT, clip, formatCount, h, measure, type Child, type Node } from "./nodes";
-import { PLATE_KG, type SharePalette } from "./palettes";
+import { HUB_INK, PLATE_KG, type SharePalette } from "./palettes";
 
 /** The geometry of a stack in a 200 × 200 box, the same as PlateStack in the app. */
 const HUB_R = 38;
@@ -151,8 +151,8 @@ function hubNode(hub: Hub, size: number): Node {
   if (hub.kind === "empty") return h("div", base, [spindle(size * 0.045)]);
   const numSize = Math.min(d * 0.24, (d * 0.78) / measure(hub.value, "display"));
   return h("div", { ...base, flexDirection: "column" }, [
-    text(hub.value, "display", numSize, "#141414", { lineHeight: 0.9 }),
-    text(hub.label.toUpperCase(), "stamp", d * 0.09, "#141414", { marginTop: d * 0.02 }, 0.12),
+    text(hub.value, "display", numSize, HUB_INK, { lineHeight: 0.9 }),
+    text(hub.label.toUpperCase(), "stamp", d * 0.09, HUB_INK, { marginTop: d * 0.02 }, 0.12),
     h("div", { marginTop: d * 0.05 }, [spindle(d * 0.06)]),
   ]);
 }
@@ -247,17 +247,20 @@ export function upArrow(size: number, color: string): Node {
   return svgImage(svg, size * 0.62, size * 0.75);
 }
 
-/** The top line of each image: the name of the app and the year, and the Hevy username. */
-export function header(year: number, user: string | null, width: number, size: number, palette: SharePalette): Node {
+/** The top line of each image: a title on the left, and a note on the right or null. */
+export function header(title: string, note: string | null, width: number, size: number, palette: SharePalette): Node {
   return h("div", { width, justifyContent: "space-between", alignItems: "center" }, [
-    text(`HEAVY ROTATION ${year}`, "stamp", size, palette.ink, {}, 0.14),
-    user ? text(clip(`@${user}`.toUpperCase(), "stamp", size, width * 0.4, 0.14), "stamp", size, palette.soft, {}, 0.14) : null,
+    text(title.toUpperCase(), "stamp", size, palette.ink, {}, 0.14),
+    note ? text(clip(note.toUpperCase(), "stamp", size, width * 0.5, 0.14), "stamp", size, palette.soft, {}, 0.14) : null,
   ]);
 }
 
-/** The bottom line of each image: the address of the app. */
-export function footer(host: string, width: number, size: number, palette: SharePalette): Node {
-  return h("div", { width }, [text(host.toUpperCase(), "stamp", size, palette.soft, {}, 0.14)]);
+/** The bottom line of each image: the address of the app, and a note on the right or null. */
+export function footer(host: string, width: number, size: number, palette: SharePalette, note: string | null = null): Node {
+  return h("div", { width, justifyContent: "space-between", alignItems: "center" }, [
+    text(host.toUpperCase(), "stamp", size, palette.soft, {}, 0.14),
+    note ? text(clip(note.toUpperCase(), "stamp", size, width * 0.5, 0.14), "stamp", size, palette.soft, {}, 0.14) : null,
+  ]);
 }
 
 /** A heading in the display style, one element for each line. */

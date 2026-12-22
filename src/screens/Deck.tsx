@@ -9,6 +9,7 @@ import ShareSheet from "./ShareSheet";
 import { plateFor, plural } from "../plates";
 import { longPointLabel } from "../trend-format";
 import { tapEnabled } from "../tap-setting";
+import { cardSlugs } from "../route";
 import { RECORD_TITLE } from "../../worker/share/record-format";
 import RecordCard from "./RecordCard";
 
@@ -21,9 +22,18 @@ interface DeckProps {
   /** The PRs. Null if the request failed: the deck then has no PR cards. */
   records: PersonalRecordsResponse | null;
   year: number;
-  /** The zero-based card to show first. */
+  /** The zero-based card to show first, when `cardId` gives no card. */
   initialCard?: number;
+  /** The slug of the card to show (see `cardSlugs`). Null is the first card. */
+  cardId: string | null;
+  /** Tells the slug of the shown card. Null is the first card. */
+  onCard: (id: string | null) => void;
+  /** True while the share sheet is open. */
+  sharing: boolean;
+  onSharing: (open: boolean) => void;
   onSyncAgain: () => void;
+  /** Goes back to the home screen. */
+  onHome: () => void;
   onDisconnect: () => void;
 }
 
@@ -91,7 +101,7 @@ function recordCard(kind: RecordKind, items: PersonalRecord[]): CardDef | null {
   };
 }
 
-function buildCards({ stats, workoutArtists, trend, records, year, onSyncAgain, onDisconnect, restart, share }: DeckProps & { restart: () => void; share: () => void }): CardDef[] {
+function buildCards({ stats, workoutArtists, trend, records, year, onSyncAgain, onHome, onDisconnect, restart, share }: DeckProps & { restart: () => void; share: () => void }): CardDef[] {
   const { totals, topGenres, topArtists, topSongs } = stats;
   const cards: CardDef[] = [];
 
@@ -111,6 +121,9 @@ function buildCards({ stats, workoutArtists, trend, records, year, onSyncAgain, 
           <div className="card-actions">
             <button type="button" className="bar-button" onClick={onSyncAgain}>
               Sync again
+            </button>
+<button type="button" className="text-button" onClick={onHome}>
+              Home
             </button>
             <button type="button" className="text-button" onClick={onDisconnect}>
               Disconnect
@@ -351,6 +364,9 @@ function buildCards({ stats, workoutArtists, trend, records, year, onSyncAgain, 
             <button type="button" className="text-button" onClick={onSyncAgain}>
               Sync again
             </button>
+<button type="button" className="text-button" onClick={onHome}>
+              Home
+            </button>
             <button type="button" className="text-button" onClick={onDisconnect}>
               Disconnect
             </button>
@@ -375,18 +391,38 @@ const SWIPE_DISTANCE = 80;
 const SWIPE_SPEED = 0.5;
 
 export default function Deck(props: DeckProps) {
-  const [index, setIndex] = useState(props.initialCard ?? 0);
+  const { cardId, onCard, sharing, onSharing } = props;
+  const [index, setIndex] = useState(() => {
+    // The cards do not change during a visit, so this list has the same slugs as `slugs`.
+    const all = cardSlugs(buildCards({ ...props, restart: () => {}, share: () => {} }).map((c) => c.id));
+    const found = cardId === null ? -1 : all.indexOf(cardId);
+    if (found >= 0) return found;
+    // The share sheet opens from the last card.
+    if (sharing) return all.length - 1;
+    return Math.min(props.initialCard ?? 0, all.length - 1);
+  });
   // The drag moves the active card directly in the DOM, so that a pointer move does not render the deck again.
   const [dragging, setDragging] = useState(false);
   const start = useRef<{ x: number; y: number; t: number; id: number; moving: boolean; onControl: boolean } | null>(null);
   const deckRef = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
 
-  const [sharing, setSharing] = useState(false);
   const restart = useCallback(() => setIndex(0), []);
-  const share = useCallback(() => setSharing(true), []);
+  const share = useCallback(() => onSharing(true), [onSharing]);
   const cards = buildCards({ ...props, restart, share });
   const last = cards.length - 1;
+  const slugs = cardSlugs(cards.map((c) => c.id));
+
+  // The Back and Forward buttons of the browser change `cardId`. The deck then moves to that card.
+  const [seenCardId, setSeenCardId] = useState(cardId);
+  if (cardId !== seenCardId) {
+    setSeenCardId(cardId);
+    const found = cardId === null ? 0 : slugs.indexOf(cardId);
+    if (found >= 0) setIndex(found);
+  }
+
+  const slug = index === 0 ? null : slugs[index];
+  useEffect(() => onCard(slug), [slug, onCard]);
 
   /** True when the focus was in a card when the card changed. The new card then gets the focus. */
   const focusInCard = useRef(false);
@@ -541,7 +577,7 @@ export default function Deck(props: DeckProps) {
         </button>
       </nav>
       {sharing && (
-        <ShareSheet stats={props.stats} workoutArtists={props.workoutArtists} records={props.records} year={props.year} onClose={() => setSharing(false)} />
+        <ShareSheet stats={props.stats} workoutArtists={props.workoutArtists} records={props.records} year={props.year} onClose={() => onSharing(false)} />
       )}
     </main>
   );

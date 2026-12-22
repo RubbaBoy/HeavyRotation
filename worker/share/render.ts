@@ -10,6 +10,8 @@ import displayExt from "./fonts/archivo-display-latin-ext.bin";
 import displayFont from "./fonts/archivo-display-latin.bin";
 import stampExt from "./fonts/archivo-stamp-latin-ext.bin";
 import stamp from "./fonts/archivo-stamp-latin.bin";
+import { loadFallbackFonts } from "./fallback-fonts";
+import type { Node } from "./nodes";
 import type { SharePalette } from "./palettes";
 import type { ShareCard, ShareFormat } from "./options";
 import { buildCard, SIZE, type ShareData } from "./templates";
@@ -25,15 +27,20 @@ const FONTS = [
   { name: "Archivo", data: bodyBoldExt, weight: 700 as const },
 ].map((f) => ({ ...f, style: "normal" as const }));
 
+/** Returns the PNG of a template. */
+export async function renderNode(node: Node, width: number, height: number): Promise<Uint8Array> {
+  // The Node type has the same shape as a React element, which Satori reads.
+  const svg = await satori(node as never, { width, height, fonts: FONTS, loadAdditionalAsset: loadFallbackFonts as never });
+  const resvg = await Resvg.async(svg, { fitTo: { mode: "width", value: width } });
+  return resvg.render().asPng();
+}
+
 /** Returns the PNG of the card, or null when the data has nothing to show on the card. */
 export async function renderCard(card: ShareCard, format: ShareFormat, palette: SharePalette, data: ShareData): Promise<Uint8Array | null> {
   const node = buildCard(card, format, palette, data);
   if (!node) return null;
   const { width, height } = SIZE[format];
-  // The Node type has the same shape as a React element, which Satori reads.
-  const svg = await satori(node as never, { width, height, fonts: FONTS });
-  const resvg = await Resvg.async(svg, { fitTo: { mode: "width", value: width } });
-  return resvg.render().asPng();
+  return renderNode(node, width, height);
 }
 
 /** The largest album art file that the Worker reads. */

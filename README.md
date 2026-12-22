@@ -12,6 +12,23 @@ The UI is a stack of layered cards. The user swipes through the cards. Animation
 
 At this time, `src/App.tsx` is a placeholder. It shows the connection flow for the two accounts, the sync, a table of the cached workouts and tracks, and the top 5 genres, artists, and songs of the year.
 
+### Client routes
+
+The URL holds the shown view (`src/route.ts`). Thus, a page load and the Back button of the browser show the same view again.
+
+| Path | View |
+|---|---|
+| `/` | The home screen, the connection steps, and the sync screen |
+| `/<year>` | The first card of the deck, for example `/2026` |
+| `/<year>/<card>` | One card of the deck, for example `/2026/genres`, `/2026/workout-push-day`, or `/2026/end` |
+| `/<year>/share` | The share sheet, on the last card of the deck |
+| `/workouts/<date>` | The workout screen with the workout of that local date, for example `/workouts/2026-12-20` |
+
+- The next workouts on the same date get a number, for example `/workouts/2026-12-20-2`.
+- An unknown card gives the first card. An unknown date gives the most recent workout with music.
+- A different view adds a history entry. A different card or a different workout changes the current entry.
+- The Worker serves `index.html` for each of these paths (`notFoundHandling` in `cloudflare.config.ts`).
+
 ## Development
 
 The stack is a React and Vite SPA. A Cloudflare Worker (`worker/`, with Hono) serves the SPA through the Cloudflare Vite plugin. The configuration is in `cloudflare.config.ts`. The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/), not Wrangler.
@@ -27,7 +44,7 @@ The Worker uses these Cloudflare features:
 
 - Node `^22.23` or `>=24.22`. The `cf` CLI needs this version. `nvm use` reads the version from `.nvmrc`.
 - A Hevy OAuth app. Create it at https://developers.hevy.com/apps. You must have Hevy Pro to create it.
-  - Scope: `read-workout`.
+  - Scope: `modify-workout`. The app reads the workouts and adds images to a workout.
   - Redirect URIs: `http://localhost:5173/api/hevy/callback` and `https://heavyrotation.yarr.is/api/hevy/callback`. Hevy requires an exact match.
   - Before Hevy approves the app, the app works for 10 Hevy accounts only.
 - A Last.fm API key. Get it at https://www.last.fm/api/account/create.
@@ -138,6 +155,15 @@ The `MaintenanceWorkflow` runs at 17 minutes after each hour:
 - At 03:00 UTC, it deletes scrobbles that no workout uses, and artist tags and failed Deezer searches that no scrobble uses. It also deletes Last.fm profiles and sync runs that are older than 30 days.
 - At 03:00 UTC, it also marks active runs that are older than 6 hours as `failed`.
 
+### Sync for the workout images
+
+A run with the `recent` scope gets the data for the workout images (`POST /api/sync` with `{ "scope": "recent" }`).
+
+- It gets one Hevy page of workouts (`GET /v1/workouts`, a maximum of 10 workouts). Page 1 has the most recent workouts.
+- It does not change the start time of the next year sync.
+- It does not get the exercise bests, and it does not ask the fit question.
+- It gets the scrobbles, the tags, and the album art as a year run does.
+
 ### Genres
 
 Each artist has one genre. The Worker uses the method of the beets `lastgenre` plugin with its default settings (`worker/genres/`):
@@ -201,6 +227,24 @@ The Worker renders the share images (`worker/share/`). Satori lays out each temp
 
 To make the fonts and `metrics.ts` again after a change to `public/fonts`, run `scripts/share-fonts.py`. The script gives the steps at the top of the file.
 
+### Workout images
+
+The workout images show the music of one workout. The user picks a cached workout of the year. The user can save each image, or add it to the workout in Hevy.
+
+- Each image is a square PNG (1080 × 1080). `worker/analytics/session.ts` calculates the data, and `worker/share/session-templates.ts` has the layouts.
+- The cards are:
+  - `session`: a plate stack with one plate for each genre, the top genre, the top artist, and the number of songs and artists. The `feed` layout adds the minutes and the number of sets.
+  - `lineup`: the artists as a poster. An artist with the most plays, and 2 or more plays, is the headliner.
+  - `setlist`: the songs in play order, with a maximum of 16 rows.
+  - `covers`: a wall of the album art, with a maximum of 12 covers. A song without album art has no cover. A workout has this card only if a song has album art.
+  - `repeat`: the song with the most plays. A workout has this card only if a song has 2 or more plays.
+- Each image has one of two layouts (`SESSION_LAYOUTS` in `worker/share/options.ts`). The user picks the layout with the "Optimize for" control, and the browser keeps the choice.
+  - `feed` (the default) is for the Hevy feed. The top line has "HEAVY ROTATION", the workout title, and the date. The bottom line has the address of the app (`SITE_HOST`) and the Hevy username. The cards also show the duration of the workout, and the setlist has a heading.
+  - `share` is for the share screen of Hevy. On that screen, Hevy writes the duration, the volume, and the records on the top of the image, and puts its logo and the username in the bottom corners. Thus this layout does not show the workout title, the date, the duration, or the username. The top 200px of the image is empty, and the content starts below it. The address of the app is a small line at the bottom left, below the logo of Hevy, so a long username does not cover it.
+- The images use only data of the full workout. Hevy does not record the time of a set, so no image connects a song to an exercise.
+- The images use the palettes of the share images.
+- The Archivo fonts have Latin characters only. For other characters, the Worker gets a Noto font from Google Fonts (`worker/share/fallback-fonts.ts`). The share images use the same fonts.
+
 ### Rate limits
 
 The `UpstreamGate` Durable Object (`worker/upstream-gate.ts`) controls all calls to Hevy, Last.fm, and Deezer, for all users and all locations:
@@ -231,7 +275,7 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 ### Security
 
 - Each request that is not a GET must come from the same origin. Request bodies have a maximum size of 1 KB.
-- API responses have `Cache-Control: no-store` and the Hono secure headers. `public/_headers` sets the CSP and other headers for the SPA.
+- API responses have `Cache-Control: no-store` and the Hono secure headers. An image response has `private, max-age=300`, so only the browser of the user keeps it. `public/_headers` sets the CSP and other headers for the SPA.
 - All SQL uses prepared statements. The cache stores only data that the Worker got from Hevy or Last.fm.
 - D1 holds no credentials. The refresh token is only in the encrypted cookie.
 - The Worker gives each sync run the Hevy access token, encrypted with AES-GCM and bound to the run ID. Before a run starts, the Worker refreshes the token if less than 45 minutes remain. The token expires 1 hour after the refresh.
@@ -250,8 +294,8 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 | `POST /api/lastfm/connect` | Body `{ username }`. Checks the Last.fm user, then sets the `lastfm_user` cookie. Returns `{ username }`. |
 | `GET /api/lastfm/me` | Returns `{ username }` from the cookie, or 401 `not_connected`. |
 | `POST /api/lastfm/logout` | Deletes the `lastfm_user` cookie. |
-| `GET /api/sync` | Returns `{ run }`, the last sync run of the user, or `{ run: null }`. A queued run has `position`, the number of runs before it in the queue. |
-| `POST /api/sync` | Starts a sync run and returns `{ run }`. If the user has an active run, or a run that ended less than 2 minutes ago, it returns that run. |
+| `GET /api/sync` | Returns `{ run, yearReady }`. `run` is the last sync run of the user, or `null`. A run has a `scope` (`year` or `recent`). A queued run has `position`, the number of runs before it in the queue. `yearReady` is true if the cache has all workouts of the year. |
+| `POST /api/sync` | Body `{ scope, older }`, both optional. `scope` is `year` (default) or `recent`. With `recent`, `older: true` gets the Hevy page of workouts after the cached workouts. Starts a sync run and returns `{ run, yearReady }`. If the user has an active run, or a run of the same scope that ended less than 2 minutes ago, it returns that run. |
 | `GET /api/sync/events` | Server-sent events. Each event is a `SyncSnapshot` of the last run of the user. The stream ends when the run ends. |
 | `POST /api/sync/continue` | Body `{ continue }`. Gives the decision of the user when the sample has no music. |
 | `POST /api/sync/cancel` | Stops the active run of the user. |
@@ -260,6 +304,11 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 | `GET /api/stats/workouts` | Returns the top 5 artists of each workout type, with the most frequent type first (`WorkoutArtistsResponse`). |
 | `GET /api/stats/prs` | Returns up to 3 heaviest PRs and up to 3 volume PRs, with the song of each PR (`PersonalRecordsResponse`). Weights are in kg. |
 | `GET /api/trends/genres` | Query `bucket` (`week` or `month`, default `month`), `top` (1 to 10, default 5), and `genres` (1 to 10 names, separated by commas). Returns the plays of each genre in each bucket (`GenreTrendResponse`). |
+| `GET /api/sessions` | Returns the cached workouts of the year for the workout images, from newest to oldest (`SessionsResponse`). Each workout has `cards`, the images that it has. `hevyMedia` is the number of images and videos of the workout in Hevy, or `null`. `hevySent` has the cards that the app added to the workout in Hevy. `canLoadOlder` is true if Hevy can have older workouts of the year. |
+| `GET /api/sessions/:id` | Returns the music of one workout as text, for the descriptions of its images (`SessionDetail`). |
+| `GET /api/sessions/:id/hevy` | Gets the number of images and videos of the workout from Hevy (`GET /v1/workouts/{workoutId}`), and saves it in the cache. Returns `{ media, maxMedia, sent }` (`SessionHevyStateResponse`). `sent` has the cards that the app added. If the workout has no images in Hevy, the Worker deletes the cards of the workout from `hevy_images`. The client calls this route for a workout that has images, when the user selects it and when the user comes back to the page. |
+| `POST /api/sessions/:id/:card/hevy` | Renders the image of the GET route with the same parameters, and adds it to the workout in Hevy (`POST /v1/workouts/{workoutId}/images`). Returns 201 and `{ media, maxMedia }`: the number of images and videos of the workout, and the maximum (3). The Worker saves this number and the card in the cache (`hevy_images`). Returns 409 if the workout is full, and 403 if the Hevy token does not have the `modify-workout` scope. The client must not send the request again after a 502 response, because Hevy can have the image. |
+| `GET /api/sessions/:id/:card` | `id` is a Hevy workout ID. `card` is `session`, `lineup`, `setlist`, `repeat`, or `covers`. Query `palette` (a palette ID, default `concrete`), `layout` (`feed` or `share`, default `feed`), and `tz` (an IANA time zone for the date of the `feed` layout, default `UTC`). Returns a square PNG (1080 × 1080). Returns 404 if the workout has no data for the card. |
 | `GET /api/share/:card` | `card` is `year`, `genres`, `song`, `artist`, `workout`, `record`, or `records`. Query `format` (`story` or `square`, default `story`), `palette` (a palette ID, default `concrete`), and for `workout` the `workout` index in `/api/stats/workouts` (default 0). For `record` and `records`: `kind` (`heaviest` or `volume`, default `heaviest`) and `tz` (an IANA time zone, default `UTC`). For `record`: `pr`, the index in the list (0 to 2, default 0). Returns a PNG. Returns 404 if the card has no data. |
 
 Each error response has the body `{ error: { code, message } }`. The shared types are in `worker/types.ts`. The browser client is in `src/api.ts`.

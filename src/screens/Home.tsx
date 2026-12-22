@@ -1,4 +1,4 @@
-// The home screen. It shows a sample stack, then the three setup steps: Hevy, Last.fm, and the sync.
+// The home screen. It shows a sample stack, then the three setup steps: Hevy, Last.fm, and the choice between the year and the last workout.
 import { useState, type FormEvent, type ReactNode } from "react";
 import { HEVY_LOGIN_URL, type WaitInfo } from "../api";
 import PlateStack from "../components/PlateStack";
@@ -18,8 +18,13 @@ interface HomeProps {
   error: string | null;
   busy: boolean;
   lastfmWait: WaitInfo | null;
+  /** True if the cache has all workouts of the year. Then the year action opens the Wrapped with no sync. */
+  yearReady: boolean;
   onConnectLastfm: (username: string) => void;
+  /** Opens the Wrapped of the year. */
   onBuild: () => void;
+  /** Opens the images of the last workout. */
+  onWorkout: () => void;
   onDisconnect: () => void;
 }
 
@@ -45,8 +50,10 @@ function Steps({ step }: { step: SetupStep }) {
 }
 
 export default function Home(props: HomeProps) {
-  const { step, hevyName, lastfmName, error, busy, lastfmWait, onConnectLastfm, onBuild, onDisconnect } = props;
+  const { step, hevyName, lastfmName, error, busy, lastfmWait, yearReady, onConnectLastfm, onBuild, onWorkout, onDisconnect } = props;
   const [username, setUsername] = useState("");
+  /** The action that the user started. Its button shows the busy text. */
+  const [started, setStarted] = useState<"year" | "workout" | null>(null);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -95,9 +102,30 @@ export default function Home(props: HomeProps) {
     );
   } else {
     action = (
-      <button type="button" className="bar-button" onClick={onBuild} disabled={busy}>
-        {busy ? "Starting…" : `Load my ${YEAR}`}
-      </button>
+      <div className="home__modes">
+        <button
+          type="button"
+          className="bar-button"
+          onClick={() => {
+            setStarted("year");
+            onBuild();
+          }}
+          disabled={busy}
+        >
+          {busy && started !== "workout" ? "Starting…" : `${yearReady ? "Open" : "Load"} my ${YEAR}`}
+        </button>
+        <button
+          type="button"
+          className="bar-button bar-button--outline"
+          onClick={() => {
+            setStarted("workout");
+            onWorkout();
+          }}
+          disabled={busy}
+        >
+          {busy && started === "workout" ? "Starting…" : "My last workout"}
+        </button>
+      </div>
     );
   }
 
@@ -156,10 +184,10 @@ export default function Home(props: HomeProps) {
         {action}
         <p className="fine">
           {step === "hevy"
-            ? "You need a Hevy account and a Last.fm account that scrobbles your music. Unofficial; not affiliated with Hevy."
+            ? "You need a Hevy account and a Last.fm account that scrobbles your music. Heavy Rotation reads your workouts. It adds an image to a workout only when you select “Add to Hevy”. Unofficial; not affiliated with Hevy."
             : step === "lastfm"
               ? "We read your public scrobbles and keep only the songs played during workouts."
-              : "This runs on our server. You can close the page and come back."}
+              : `Your ${YEAR} is the full year as a story. Your last workout gives square images for your Hevy post.`}
         </p>
       </footer>
     </main>

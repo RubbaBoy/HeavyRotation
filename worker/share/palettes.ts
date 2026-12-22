@@ -116,5 +116,8 @@ export const DEFAULT_PALETTE = SHARE_PALETTES[0];
 /** Returns the palette with the ID, or null. */
 export const findPalette = (id: string): SharePalette | null => SHARE_PALETTES.find((p) => p.id === id) ?? null;
 
+/** The text color on the steel of a hub. The steel is the same in each palette. */
+export const HUB_INK = "#141414";
+
 /** The weight mark of each plate, in rank order. */
 export const PLATE_KG = [25, 20, 15, 10, 5] as const;

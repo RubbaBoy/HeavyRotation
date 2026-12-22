@@ -9,6 +9,7 @@
  * Times are Unix seconds. Last.fm usernames are lowercase.
  */
 const SCHEMA = [
+  // `media_count` is the number of images and videos of the workout in Hevy. It is NULL until a sync saves it.
   // `exercises` is a JSON array of WorkoutExercise (see worker/sync.ts), in workout order.
   // It is NULL until a sync saves the exercises of the workout. Then the next sync gets all workouts of the year (see workoutSyncSince).
   `CREATE TABLE IF NOT EXISTS workouts (
@@ -18,7 +19,16 @@ const SCHEMA = [
     start_time INTEGER NOT NULL,
     end_time INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
-    exercises TEXT
+    exercises TEXT,
+    media_count INTEGER
+  )`,
+  // The images that the app added to a workout in Hevy. `card` is an ID from SESSION_CARDS (see worker/share/options.ts).
+  `CREATE TABLE IF NOT EXISTS hevy_images (
+    workout_id TEXT NOT NULL,
+    hevy_user_id TEXT NOT NULL,
+    card TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (workout_id, card)
   )`,
   `CREATE INDEX IF NOT EXISTS workouts_user_start ON workouts (hevy_user_id, start_time)`,
   `CREATE TABLE IF NOT EXISTS scrobbles (
@@ -49,6 +59,7 @@ const SCHEMA = [
     hevy_user_id TEXT NOT NULL,
     lastfm_user TEXT NOT NULL,
     status TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'year',
     fit TEXT,
     hevy_incomplete INTEGER NOT NULL DEFAULT 0,
     error_code TEXT,
@@ -103,6 +114,8 @@ const SCHEMA = [
 const ADDED_COLUMNS = [
   { table: "scrobbles", column: "image_url", type: "TEXT" },
   { table: "workouts", column: "exercises", type: "TEXT" },
+  { table: "workouts", column: "media_count", type: "INTEGER" },
+  { table: "sync_runs", column: "scope", type: "TEXT NOT NULL DEFAULT 'year'" },
 ];
 
 export const MAX_TEXT = 300;

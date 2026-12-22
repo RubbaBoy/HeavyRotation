@@ -1,5 +1,6 @@
-// Sample data for design previews in development only. Open the app with `?preview=deck` or `?preview=sync`.
-import type { GenreTrendResponse, PersonalRecord, PersonalRecordsResponse, StatsResponse, SyncSnapshot, WorkoutArtists } from "./api";
+// Sample data for design previews in development only. Open the app with `?preview=deck`, `?preview=sync`, or `?preview=session`.
+import type { GenreTrendResponse, PersonalRecord, PersonalRecordsResponse, SessionCard, SessionDetail, SessionLayout, SessionHevyImageResponse, SessionHevyStateResponse, SessionsResponse, StatsResponse, SyncSnapshot, WorkoutArtists } from "./api";
+import { DEFAULT_PALETTE, findPalette } from "../worker/share/palettes";
 
 /** A generated square picture that stands in for album art in the preview. */
 const SAMPLE_ART =
@@ -45,10 +46,57 @@ export const SAMPLE_SNAPSHOT: SyncSnapshot = {
 };
 
 /** Returns the preview that the URL asks for. In a production build, returns null. */
-export function previewMode(): "deck" | "sync" | null {
+export function previewMode(): "deck" | "sync" | "session" | null {
   if (!import.meta.env.DEV) return null;
   const value = new URLSearchParams(window.location.search).get("preview");
-  return value === "deck" || value === "sync" ? value : null;
+  return value === "deck" || value === "sync" || value === "session" ? value : null;
+}
+
+/** Sample workouts for the workout screen. One workout has a repeated song, and one workout has no songs. */
+export const SAMPLE_SESSIONS: SessionsResponse = {
+  canLoadOlder: true,
+  workouts: [
+    { id: "sample-1", title: "Pull Day", startTime: Date.UTC(2026, 11, 22, 17) / 1000, minutes: 45, plays: 12, cards: ["session", "lineup", "setlist", "covers"], hevyMedia: 1, hevyMaxMedia: 3, hevySent: ["lineup"] },
+    { id: "sample-2", title: "Push Day", startTime: Date.UTC(2026, 11, 21, 18) / 1000, minutes: 52, plays: 14, cards: ["session", "lineup", "setlist", "repeat", "covers"], hevyMedia: 0, hevyMaxMedia: 3, hevySent: [] },
+    { id: "sample-3", title: "Legs (the long one)", startTime: Date.UTC(2026, 11, 19, 17) / 1000, minutes: 71, plays: 0, cards: [], hevyMedia: 0, hevyMaxMedia: 3, hevySent: [] },
+    { id: "sample-4", title: "Upper Body Hypertrophy and Accessories", startTime: Date.UTC(2026, 11, 17, 17) / 1000, minutes: 64, plays: 21, cards: ["session", "lineup", "setlist", "covers"], hevyMedia: 0, hevyMaxMedia: 3, hevySent: [] },
+    { id: "sample-5", title: "Pull Day", startTime: Date.UTC(2026, 11, 15, 17) / 1000, minutes: 40, plays: 1, cards: ["session", "lineup", "setlist"], hevyMedia: 0, hevyMaxMedia: 3, hevySent: [] },
+    { id: "sample-6", title: "Push Day", startTime: Date.UTC(2026, 10, 28, 17) / 1000, minutes: 55, plays: 16, cards: ["session", "lineup", "setlist", "covers"], hevyMedia: 0, hevyMaxMedia: 3, hevySent: [] },
+  ],
+};
+
+/** A sample image for the workout screen: a square in the palette ground with the name of the card. */
+export function sampleSessionImage(_id: string, card: SessionCard, paletteId: string, layout: SessionLayout): Promise<Blob> {
+  const palette = findPalette(paletteId) ?? DEFAULT_PALETTE;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080"><rect width="1080" height="1080" fill="${palette.ground}"/>` +
+    `<text x="72" y="560" font-family="Archivo, sans-serif" font-weight="900" font-size="120" fill="${palette.ink}">SAMPLE ${card.toUpperCase()}</text>` +
+    `<text x="72" y="640" font-family="Archivo, sans-serif" font-weight="700" font-size="48" fill="${palette.ink}">${layout.toUpperCase()} LAYOUT</text></svg>`;
+  return Promise.resolve(new Blob([svg], { type: "image/svg+xml" }));
+}
+
+export function sampleSessionDetail(id: string): Promise<SessionDetail> {
+  return Promise.resolve({
+    id,
+    topGenre: "Metal",
+    artistCount: 3,
+    artists: ["Sample Artist One", "The Second Sample", "Third Example Band"],
+    songs: ["Sample Artist One – Sample Song Title", "The Second Sample – Second Sample Song"],
+    repeat: id === "sample-2" ? { name: "Sample Song Title", artist: "Sample Artist One", plays: 3 } : null,
+  });
+}
+
+/** A sample answer of Hevy for the workout screen. The third image fills the workout. */
+let sampleMedia = 0;
+export function sampleAddToHevy(): Promise<SessionHevyImageResponse> {
+  sampleMedia = Math.min(3, sampleMedia + 1);
+  return new Promise((resolve) => setTimeout(() => resolve({ media: sampleMedia, maxMedia: 3 }), 600));
+}
+
+/** A sample state of a workout in Hevy for the workout screen. */
+export function sampleHevyState(id: string): Promise<SessionHevyStateResponse> {
+  const workout = SAMPLE_SESSIONS.workouts.find((w) => w.id === id);
+  return Promise.resolve({ media: Math.max(sampleMedia, workout?.hevyMedia ?? 0), maxMedia: 3, sent: workout?.hevySent ?? [] });
 }
 
 /** For the deck preview: the zero-based card that `?card=` asks for. */

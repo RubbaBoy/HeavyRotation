@@ -60,7 +60,7 @@ export function buildCard(card: ShareCard, format: ShareFormat, palette: SharePa
   // Satori adds padding outside the set size. Thus, an inner frame makes the margins.
   return h("div", { width, height, alignItems: "center", justifyContent: "center", backgroundColor: palette.ground, color: palette.ink }, [
     h("div", { width: frame.inner, height: height - margin.y * 2, flexDirection: "column", justifyContent: "space-between" }, [
-      header(data.year, data.user, frame.inner, lineSize, palette),
+      header(`Heavy Rotation ${data.year}`, data.user ? `@${data.user}` : null, frame.inner, lineSize, palette),
       ...body,
       footer(SITE_HOST, frame.inner, lineSize, palette),
     ]),

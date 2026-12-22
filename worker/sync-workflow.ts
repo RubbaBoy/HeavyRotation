@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from "cloudflare:workers";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError } from "./errors";
-import { getExerciseHistory, listWorkoutEvents, type HevyCredential } from "./hevy";
+import { getExerciseHistory, listWorkoutEvents, listWorkouts, type HevyCredential } from "./hevy";
 import {
   decideFit,
   densityFromTotal,
@@ -37,12 +37,15 @@ import {
   type ArtKey,
 } from "./sync";
 import { finishRun, setRunStatus, type RunResult } from "./sync-runs";
-import type { LastfmFit, RateLimitScope, RetryableCode } from "./types";
+import type { LastfmFit, RateLimitScope, RetryableCode, SyncScope } from "./types";
 import { gated } from "./upstream-gate";
 
 /**
  * The sync of one user: all Hevy workouts since the start of the year, then the Last.fm scrobbles in each workout,
  * then the Last.fm top tags of each artist in the scrobbles.
+ *
+ * A run with the "recent" scope is for the workout images. It gets one Hevy page of workouts, not all workouts of the year.
+ * It does not get the bests of the exercises, and it does not ask the fit question. The other steps are the same.
  *
  * `POST /api/sync` starts one instance for each run. The run continues if the user closes the page.
  * - Each step writes its data to D1 before it ends. A step that runs again writes the same data.
@@ -59,6 +62,10 @@ export interface SyncParams {
   lastfmName: string;
   /** The output of `seal(SESSION_SECRET, syncTokenPurpose(runId), SyncToken)`. */
   sealed: string;
+  /** The default is "year". */
+  scope?: SyncScope;
+  /** For the "recent" scope: the Hevy page of workouts. Page 1 has the most recent workouts. The default is 1. */
+  page?: number;
 }
 
 export interface SyncToken {
@@ -199,9 +206,30 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
       return { since: await workoutSyncSince(db, hevyUserId), startedAt: nowSeconds() };
     });
 
-    /* Hevy: one step for each page of workout events. */
+    const recent = params.scope === "recent";
     let hevyIncomplete = false;
-    let pageCount = 1;
+
+    /* Hevy, "recent" scope: one page of workouts. The cursor of the year sync does not change. */
+    if (recent) {
+      const page = Math.max(1, Math.min(params.page ?? 1, MAX_HEVY_PAGES));
+      const out = await this.gatedStep(step, `hevy recent p${page}`, async () => {
+        const credential = await this.credential(params.sealed, runId);
+        if (!credential) return { expired: true as const };
+        try {
+          const res = await gated("hevy", () => listWorkouts(credential, page));
+          if (!res.ok) throw new GateWait(res);
+          const workouts = res.value.workouts ?? [];
+          return { saved: await saveWorkoutEvents(db, hevyUserId, workouts.map((workout) => ({ type: "updated" as const, workout }))) };
+        } catch (err) {
+          if (err instanceof ApiError && err.code === "session_expired") return { expired: true as const };
+          throw err;
+        }
+      });
+      if ("expired" in out) hevyIncomplete = true;
+    }
+
+    /* Hevy, "year" scope: one step for each page of workout events. */
+    let pageCount = recent ? 0 : 1;
     for (let page = 1; page <= Math.min(pageCount, MAX_HEVY_PAGES); page++) {
       const out = await this.gatedStep(step, `hevy p${page}`, async () => {
         const credential = await this.credential(params.sealed, runId);
@@ -223,7 +251,7 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
       pageCount = out.pageCount;
       if (out.events === 0) break;
     }
-    if (!hevyIncomplete) {
+    if (!recent && !hevyIncomplete) {
       await step.do("hevy done", async () => {
         await finishWorkoutSync(db, hevyUserId, startedAt);
         return { done: true };
@@ -271,16 +299,19 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
     calls += profile.calls;
     if (profile.yearTotal <= 0) return { status: "done", fit: "no_scrobbles", hevyIncomplete };
 
-    const sample = await this.gatedStep(step, "sample", async () => {
-      const ctx = fetchContext(this.env, lastfmName);
-      const counts: number[] = [];
-      for (const row of await recentWorkouts(db, hevyUserId, lastfmUser, SAMPLE_SIZE)) {
-        const w = toPlanWorkout(row);
-        counts.push(row.needs_fetch ? (await fetchWindow(ctx, w)).matched : await countScrobbles(db, lastfmUser, w));
-      }
-      const fit: LastfmFit = decideFit(profile.yearTotal, counts);
-      return { fit, sampled: counts.length, calls: ctx.calls };
-    });
+    // The workout images need no fit check: the user sees the workouts that have no music.
+    const sample = recent
+      ? { fit: "ok" as LastfmFit, calls: 0 }
+      : await this.gatedStep(step, "sample", async () => {
+          const ctx = fetchContext(this.env, lastfmName);
+          const counts: number[] = [];
+          for (const row of await recentWorkouts(db, hevyUserId, lastfmUser, SAMPLE_SIZE)) {
+            const w = toPlanWorkout(row);
+            counts.push(row.needs_fetch ? (await fetchWindow(ctx, w)).matched : await countScrobbles(db, lastfmUser, w));
+          }
+          const fit: LastfmFit = decideFit(profile.yearTotal, counts);
+          return { fit, sampled: counts.length, calls: ctx.calls };
+        });
     calls += sample.calls;
 
     if (sample.fit === "no_gym_music") {

@@ -73,19 +73,26 @@ export function refreshTokens(
   });
 }
 
-export async function hevyFetch(credential: HevyCredential, path: string, init?: RequestInit): Promise<Response> {
+export interface HevyFetchOptions {
+  /** The time limit of the call, in milliseconds. The default is TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** The error statuses that the caller handles. For these statuses, the function returns the response. */
+  pass?: readonly number[];
+}
+
+export async function hevyFetch(credential: HevyCredential, path: string, init?: RequestInit, options: HevyFetchOptions = {}): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(`${HEVY_API_BASE}${path}`, {
       ...init,
       headers: { ...init?.headers, authorization: `Bearer ${credential.accessToken}`, accept: "application/json" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
   } catch (err) {
     if (isTransientFetchError(err)) throw upstreamUnavailable("hevy");
     throw err;
   }
-  if (res.ok) return res;
+  if (res.ok || options.pass?.includes(res.status)) return res;
 
   switch (res.status) {
     case 401:
@@ -113,6 +120,8 @@ export interface HevyWorkout {
   /** ISO 8601. */
   updated_at: string;
   exercises?: HevyExercise[];
+  /** The images and videos of the workout. */
+  media?: unknown[];
 }
 
 /** An exercise of a workout, with only the fields that the Worker uses. */
@@ -154,6 +163,36 @@ export async function listWorkoutEvents(
   return (await res.json()) as HevyWorkoutEventsPage;
 }
 
+/** The number of workouts in one Hevy page. Hevy gives a maximum of 10. */
+export const HEVY_PAGE_SIZE = 10;
+
+export interface HevyWorkoutsPage {
+  page: number;
+  page_count: number;
+  workouts: HevyWorkout[];
+}
+
+/**
+ * Gets one page of workouts. The workouts are in order from newest to oldest, so page 1 has the most recent workouts.
+ * With OAuth, this endpoint needs the `read-workout` or the `modify-workout` scope.
+ */
+export async function listWorkouts(credential: HevyCredential, page: number): Promise<HevyWorkoutsPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(HEVY_PAGE_SIZE) });
+  const res = await hevyFetch(credential, `/v1/workouts?${query}`);
+  return (await res.json()) as HevyWorkoutsPage;
+}
+
+/**
+ * Gets the number of images and videos that one workout has in Hevy now.
+ * With OAuth, this endpoint needs the `read-workout` or the `modify-workout` scope.
+ */
+export async function getWorkoutMediaCount(credential: HevyCredential, workoutId: string): Promise<number> {
+  const res = await hevyFetch(credential, `/v1/workouts/${encodeURIComponent(workoutId)}`, undefined, { pass: [404] });
+  if (res.status === 404) throw new ApiError("not_found", 404, "Hevy does not have this workout.");
+  const workout = (await res.json().catch(() => null)) as { media?: unknown[] } | null;
+  return Array.isArray(workout?.media) ? workout.media.length : 0;
+}
+
 /** A set in the history of one exercise, with only the fields that the Worker uses. */
 export interface HevyExerciseHistoryEntry {
   weight_kg: number | null;
@@ -175,4 +214,43 @@ export async function getExerciseHistory(
   const res = await hevyFetch(credential, `/v1/exercise_history/${encodeURIComponent(exerciseTemplateId)}?${query}`);
   const body = (await res.json()) as { exercise_history?: HevyExerciseHistoryEntry[] };
   return body.exercise_history ?? [];
+}
+
+/** The maximum number of images and videos that Hevy keeps for one workout. */
+export const HEVY_MAX_MEDIA = 3;
+
+/** The time limit for an image upload to Hevy. */
+const UPLOAD_TIMEOUT_MS = 30_000;
+
+/**
+ * Adds a PNG image to a workout, after the media that the workout has. Returns the number of images and videos of the workout.
+ * With OAuth, this endpoint needs the `modify-workout` scope.
+ *
+ * Caution: do not call this function again after a timeout or a network error. Hevy can have the image, and a second call adds it again.
+ */
+export async function addWorkoutImage(credential: HevyCredential, workoutId: string, png: Uint8Array): Promise<number> {
+  let res: Response;
+  try {
+    res = await hevyFetch(
+      credential,
+      `/v1/workouts/${encodeURIComponent(workoutId)}/images`,
+      { method: "POST", headers: { "content-type": "image/png" }, body: png },
+      { timeoutMs: UPLOAD_TIMEOUT_MS, pass: [400, 404] },
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) {
+      throw new ApiError("forbidden", 403, "Heavy Rotation does not have permission to change your Hevy workouts. Sign out, then connect Hevy again.");
+    }
+    if (err instanceof ApiError && err.code === "upstream_unavailable") {
+      throw new ApiError("upstream_error", 502, "Hevy did not answer. Look at the workout in Hevy before you try again.");
+    }
+    throw err;
+  }
+  // The image is a PNG from the Worker, so a 400 status means that the workout has no space.
+  if (res.status === 400) {
+    throw new ApiError("invalid_request", 409, `This workout has ${HEVY_MAX_MEDIA} images and videos in Hevy already. Remove one in Hevy, then try again.`);
+  }
+  if (res.status === 404) throw new ApiError("not_found", 404, "Hevy does not have this workout.");
+  const workout = (await res.json().catch(() => null)) as { media?: unknown[] } | null;
+  return Array.isArray(workout?.media) ? workout.media.length : 1;
 }

@@ -1,5 +1,5 @@
 import { nowSeconds } from "./db";
-import type { LastfmFit, SyncRun, SyncStatus } from "./types";
+import type { LastfmFit, SyncRun, SyncScope, SyncStatus } from "./types";
 
 /**
  * The `sync_runs` table. One row for each sync run. The Worker reads the status of a run from this table,
@@ -10,6 +10,7 @@ interface RunRow {
   hevy_user_id: string;
   lastfm_user: string;
   status: SyncStatus;
+  scope: SyncScope;
   fit: LastfmFit | null;
   hevy_incomplete: number;
   error_code: string | null;
@@ -21,6 +22,7 @@ export function toSyncRun(row: RunRow): SyncRun {
   return {
     runId: row.run_id,
     status: row.status,
+    scope: row.scope === "recent" ? "recent" : "year",
     createdAt: row.created_at,
     finishedAt: row.finished_at,
     fit: row.fit,
@@ -63,12 +65,12 @@ export async function runIds(db: D1Database, hevyUserId: string): Promise<string
  * Adds a queued run. Returns false if the user already has a run that is not finished.
  * The unique index `sync_runs_active` makes this check safe for two requests at the same time.
  */
-export async function insertRun(db: D1Database, runId: string, hevyUserId: string, lastfmUser: string): Promise<boolean> {
+export async function insertRun(db: D1Database, runId: string, hevyUserId: string, lastfmUser: string, scope: SyncScope): Promise<boolean> {
   const result = await db
     .prepare(
-      `INSERT OR IGNORE INTO sync_runs (run_id, hevy_user_id, lastfm_user, status, created_at) VALUES (?, ?, ?, 'queued', ?)`,
+      `INSERT OR IGNORE INTO sync_runs (run_id, hevy_user_id, lastfm_user, status, scope, created_at) VALUES (?, ?, ?, 'queued', ?, ?)`,
     )
-    .bind(runId, hevyUserId, lastfmUser, nowSeconds())
+    .bind(runId, hevyUserId, lastfmUser, scope, nowSeconds())
     .run();
   return result.meta.changes > 0;
 }

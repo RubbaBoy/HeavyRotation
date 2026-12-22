@@ -58,7 +58,7 @@ export function toExercises(exercises: HevyExercise[] | undefined): WorkoutExerc
 }
 
 export type WorkoutOp =
-  | { kind: "upsert"; id: string; title: string; start: number; end: number; updatedAt: string; exercises: WorkoutExercise[] }
+  | { kind: "upsert"; id: string; title: string; start: number; end: number; updatedAt: string; exercises: WorkoutExercise[]; mediaCount: number }
   | { kind: "delete"; id: string };
 
 /** Converts a Hevy workout event to a database operation. A workout that starts before the year is deleted from the cache. */
@@ -78,6 +78,7 @@ export function eventToOp(event: HevyWorkoutEvent): WorkoutOp | null {
     end: Math.max(start, end),
     updatedAt: clip(w.updated_at ?? ""),
     exercises: toExercises(w.exercises),
+    mediaCount: Array.isArray(w.media) ? w.media.length : 0,
   };
 }
 
@@ -89,18 +90,19 @@ function opStatements(db: D1Database, hevyUserId: string, op: WorkoutOp): D1Prep
           "DELETE FROM scrobble_windows WHERE workout_id = ? AND workout_id IN (SELECT id FROM workouts WHERE hevy_user_id = ?)",
         )
         .bind(op.id, hevyUserId),
+      db.prepare("DELETE FROM hevy_images WHERE workout_id = ? AND hevy_user_id = ?").bind(op.id, hevyUserId),
       db.prepare("DELETE FROM workouts WHERE id = ? AND hevy_user_id = ?").bind(op.id, hevyUserId),
     ];
   }
   return [
     db
       .prepare(
-        `INSERT INTO workouts (id, hevy_user_id, title, start_time, end_time, updated_at, exercises) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO workouts (id, hevy_user_id, title, start_time, end_time, updated_at, exercises, media_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET title = excluded.title, start_time = excluded.start_time,
-           end_time = excluded.end_time, updated_at = excluded.updated_at, exercises = excluded.exercises
+           end_time = excluded.end_time, updated_at = excluded.updated_at, exercises = excluded.exercises, media_count = excluded.media_count
          WHERE workouts.hevy_user_id = excluded.hevy_user_id`,
       )
-      .bind(op.id, hevyUserId, op.title, op.start, op.end, op.updatedAt, JSON.stringify(op.exercises)),
+      .bind(op.id, hevyUserId, op.title, op.start, op.end, op.updatedAt, JSON.stringify(op.exercises), op.mediaCount),
   ];
 }
 
@@ -129,6 +131,18 @@ export async function workoutSyncSince(db: D1Database, hevyUserId: string): Prom
     .first<{ cursor: string | null; missing: number }>();
   if (!state?.cursor || state.missing) return toIso(YEAR_START);
   return toIso(Math.max(YEAR_START, toSeconds(state.cursor) - CURSOR_OVERLAP));
+}
+
+/** True if a sync got all workouts of the year from Hevy. */
+export async function hasAllWorkouts(db: D1Database, hevyUserId: string): Promise<boolean> {
+  const row = await db.prepare("SELECT cursor FROM sync_state WHERE hevy_user_id = ?").bind(hevyUserId).first<{ cursor: string | null }>();
+  return !!row?.cursor;
+}
+
+/** The number of cached workouts of a Hevy user. */
+export async function countWorkouts(db: D1Database, hevyUserId: string): Promise<number> {
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM workouts WHERE hevy_user_id = ?").bind(hevyUserId).first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /**
@@ -188,6 +202,15 @@ export async function readExerciseData(db: D1Database, hevyUserId: string): Prom
       ]),
     ),
   };
+}
+
+/** Reads the exercises of one cached workout of a Hevy user. A workout with no saved exercises gives an empty list. */
+export async function readWorkoutExercises(db: D1Database, hevyUserId: string, workoutId: string): Promise<WorkoutExercise[]> {
+  const row = await db
+    .prepare("SELECT exercises FROM workouts WHERE id = ? AND hevy_user_id = ?")
+    .bind(workoutId, hevyUserId)
+    .first<{ exercises: string | null }>();
+  return row?.exercises ? parseExercises(row.exercises) : [];
 }
 
 /** Returns the top exercises of a Hevy user that have no saved bests for the current year. */
@@ -654,14 +677,20 @@ export async function saveProfile(db: D1Database, lastfmUser: string, profile: P
 /* ---------- Read and delete ---------- */
 
 /** Returns the cached workouts of the user, newest first, with the scrobbles in each fetched window. */
-export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmName: string | null): Promise<WorkoutsResponse> {
+export async function readWorkouts(
+  db: D1Database,
+  hevyUserId: string,
+  lastfmName: string | null,
+  /** With an ID, the function reads only this workout. */
+  workoutId?: string,
+): Promise<WorkoutsResponse> {
   await ensureSchema(db);
   const { results: rows } = await db
     .prepare(
       `SELECT id, title, start_time, end_time FROM workouts
-       WHERE hevy_user_id = ? AND start_time >= ? ORDER BY start_time DESC LIMIT 1000`,
+       WHERE hevy_user_id = ?1 AND start_time >= ?2 AND (?3 IS NULL OR id = ?3) ORDER BY start_time DESC LIMIT 1000`,
     )
-    .bind(hevyUserId, YEAR_START)
+    .bind(hevyUserId, YEAR_START, workoutId ?? null)
     .all<{ id: string; title: string; start_time: number; end_time: number }>();
 
   const workouts = new Map<string, WorkoutWithTracks>();
@@ -682,9 +711,9 @@ export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmNam
       db
         .prepare(
           `SELECT sw.workout_id FROM scrobble_windows sw JOIN workouts w ON w.id = sw.workout_id
-           WHERE sw.lastfm_user = ? AND w.hevy_user_id = ?`,
+           WHERE sw.lastfm_user = ?1 AND w.hevy_user_id = ?2 AND (?3 IS NULL OR w.id = ?3)`,
         )
-        .bind(lastfmUser, hevyUserId),
+        .bind(lastfmUser, hevyUserId, workoutId ?? null),
       db
         .prepare(
           `SELECT sw.workout_id, s.played_at, s.artist, s.track, s.album, COALESCE(s.image_url, da.image_url, dt.image_url) AS image_url, a.tags
@@ -694,10 +723,10 @@ export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmNam
            LEFT JOIN artist_tags a ON a.artist = s.artist
            LEFT JOIN deezer_art da ON da.kind = 'album' AND da.artist = s.artist AND da.title = s.album
            LEFT JOIN deezer_art dt ON dt.kind = 'track' AND dt.artist = s.artist AND dt.title = s.track
-           WHERE sw.lastfm_user = ? AND w.hevy_user_id = ?
+           WHERE sw.lastfm_user = ?1 AND w.hevy_user_id = ?2 AND (?3 IS NULL OR w.id = ?3)
            ORDER BY s.played_at`,
         )
-        .bind(lastfmUser, hevyUserId),
+        .bind(lastfmUser, hevyUserId, workoutId ?? null),
     ]);
     /** The genre of each artist. The tags of an artist are the same in each row, so the conversion runs one time for each artist. */
     const genres = new Map<string, string | null>();
@@ -744,8 +773,58 @@ export async function deleteUserData(db: D1Database, hevyUserId: string): Promis
       .prepare("DELETE FROM scrobble_windows WHERE workout_id IN (SELECT id FROM workouts WHERE hevy_user_id = ?)")
       .bind(hevyUserId),
     db.prepare("DELETE FROM workouts WHERE hevy_user_id = ?").bind(hevyUserId),
+    db.prepare("DELETE FROM hevy_images WHERE hevy_user_id = ?").bind(hevyUserId),
     db.prepare("DELETE FROM sync_state WHERE hevy_user_id = ?").bind(hevyUserId),
     db.prepare("DELETE FROM sync_runs WHERE hevy_user_id = ?").bind(hevyUserId),
     db.prepare("DELETE FROM exercise_bests WHERE hevy_user_id = ?").bind(hevyUserId),
   ]);
+}
+
+/** What the cache knows about the images of one workout in Hevy. */
+export interface HevyImageState {
+  /** The number of images and videos of the workout in Hevy, or null if no sync saved it. */
+  media: number | null;
+  /** The cards that the app added to the workout in Hevy. */
+  sent: string[];
+}
+
+/** Reads the Hevy image state of each cached workout of a user, by workout ID. */
+export async function readHevyImages(db: D1Database, hevyUserId: string): Promise<Map<string, HevyImageState>> {
+  await ensureSchema(db);
+  const [counts, sent] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT id, media_count FROM workouts WHERE hevy_user_id = ?").bind(hevyUserId),
+    db.prepare("SELECT workout_id, card FROM hevy_images WHERE hevy_user_id = ? ORDER BY sent_at").bind(hevyUserId),
+  ]);
+  const states = new Map<string, HevyImageState>();
+  for (const row of counts.results as { id: string; media_count: number | null }[]) states.set(row.id, { media: row.media_count, sent: [] });
+  for (const row of sent.results as { workout_id: string; card: string }[]) states.get(row.workout_id)?.sent.push(row.card);
+  return states;
+}
+
+/** Records that the app added a card to a workout in Hevy, and saves the number of images and videos that Hevy returned. */
+export async function recordHevyImage(db: D1Database, hevyUserId: string, workoutId: string, card: string, media: number): Promise<void> {
+  await db.batch([
+    db
+      .prepare("INSERT INTO hevy_images (workout_id, hevy_user_id, card, sent_at) VALUES (?, ?, ?, ?) ON CONFLICT (workout_id, card) DO UPDATE SET sent_at = excluded.sent_at")
+      .bind(workoutId, hevyUserId, card, Math.floor(Date.now() / 1000)),
+    db.prepare("UPDATE workouts SET media_count = ? WHERE id = ? AND hevy_user_id = ?").bind(media, workoutId, hevyUserId),
+  ]);
+}
+
+/**
+ * Saves the number of images and videos of a workout in Hevy. Returns the cards that the app added to the workout.
+ * A workout with no images in Hevy has no cards from the app, so the records of its cards are deleted.
+ */
+export async function saveMediaCount(db: D1Database, hevyUserId: string, workoutId: string, media: number): Promise<string[]> {
+  await ensureSchema(db);
+  const update = db.prepare("UPDATE workouts SET media_count = ? WHERE id = ? AND hevy_user_id = ?").bind(media, workoutId, hevyUserId);
+  if (media === 0) {
+    await db.batch([update, db.prepare("DELETE FROM hevy_images WHERE workout_id = ? AND hevy_user_id = ?").bind(workoutId, hevyUserId)]);
+    return [];
+  }
+  const [, sent] = await db.batch<{ card: string }>([
+    update,
+    db.prepare("SELECT card FROM hevy_images WHERE workout_id = ? AND hevy_user_id = ? ORDER BY sent_at").bind(workoutId, hevyUserId),
+  ]);
+  return sent.results.map((row) => row.card);
 }

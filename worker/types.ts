@@ -3,6 +3,8 @@
  * The browser build also uses this file. Do not import Worker runtime modules here.
  */
 
+import type { SessionCard } from "./share/options";
+
 /** The error codes in API responses. */
 export type ApiErrorCode =
   | "not_connected"
@@ -89,9 +91,17 @@ export type SyncStatus = "queued" | "running" | "waiting_fit" | "done" | "stoppe
 /** The statuses of a run that is not finished. */
 export const ACTIVE_SYNC_STATUSES: readonly SyncStatus[] = ["queued", "running", "waiting_fit"];
 
+/**
+ * The data that a sync run gets:
+ * - "year": all workouts of the year, for the Wrapped.
+ * - "recent": one Hevy page of workouts (a maximum of 10), for the workout images.
+ */
+export type SyncScope = "year" | "recent";
+
 /** A sync run, from `GET /api/sync` and `POST /api/sync`. Times are Unix seconds. */
 export interface SyncRun {
   runId: string;
+  scope: SyncScope;
   status: SyncStatus;
   createdAt: number;
   finishedAt: number | null;
@@ -106,6 +116,8 @@ export interface SyncRun {
 /** The response of `GET /api/sync` and `POST /api/sync`. `run` is null if the user has no run. */
 export interface SyncRunResponse {
   run: SyncRun | null;
+  /** True if a sync got all workouts of the year from Hevy. Then the app can show the Wrapped from the cache. */
+  yearReady: boolean;
 }
 
 /** The part of the sync that a run does now. */
@@ -171,6 +183,67 @@ export interface WorkoutWithTracks {
   /** True if the Worker fetched the scrobbles of this workout for the connected Last.fm user. */
   tracksFetched: boolean;
   tracks: Track[];
+}
+
+/** One workout in the list of the workout images. */
+export interface SessionSummary {
+  /** The Hevy workout ID. */
+  id: string;
+  title: string;
+  /** The start time, in Unix seconds. */
+  startTime: number;
+  /** The length of the workout, in minutes. */
+  minutes: number;
+  /** The number of plays in the workout. */
+  plays: number;
+  /** The images that the workout has (see worker/share/session-templates.ts). The list is empty for a workout with no plays. */
+  cards: SessionCard[];
+  /** The number of images and videos of the workout in Hevy at the last sync or the last upload, or null if the cache does not have it. */
+  hevyMedia: number | null;
+  /** The maximum number of images and videos that Hevy keeps for one workout. */
+  hevyMaxMedia: number;
+  /** The cards that the app added to the workout in Hevy. */
+  hevySent: SessionCard[];
+}
+
+/** The response of `GET /api/sessions/:id`: the music of one workout as text, for the descriptions of its images. */
+export interface SessionDetail {
+  id: string;
+  /** The genre with the most plays, or null. */
+  topGenre: string | null;
+  /** The number of different artists. */
+  artistCount: number;
+  /** The artists, the most plays first. A maximum of 20 names. */
+  artists: string[];
+  /** The songs in play order, each as "Artist – Track". A maximum of 20 songs. */
+  songs: string[];
+  /** The song with the most plays, if it has 2 or more plays. */
+  repeat: { name: string; artist: string; plays: number } | null;
+}
+
+/** The response of `GET /api/sessions`. The workouts are the cached workouts of the year, in order from newest to oldest. */
+export interface SessionsResponse {
+  workouts: SessionSummary[];
+  /** True if Hevy can have older workouts of the year that the cache does not have. */
+  canLoadOlder: boolean;
+}
+
+/** The response of `GET /api/sessions/:id/hevy`: the state of one workout in Hevy now. */
+export interface SessionHevyStateResponse {
+  /** The number of images and videos that the workout has in Hevy. */
+  media: number;
+  /** The maximum number of images and videos that Hevy keeps for one workout. */
+  maxMedia: number;
+  /** The cards that the app added to the workout in Hevy. */
+  sent: SessionCard[];
+}
+
+/** The response of `POST /api/sessions/:id/:card/hevy`. */
+export interface SessionHevyImageResponse {
+  /** The number of images and videos that the workout has in Hevy, with the new image. */
+  media: number;
+  /** The maximum number of images and videos that Hevy keeps for one workout. */
+  maxMedia: number;
 }
 
 /** One entry of a top list. */

@@ -5,20 +5,22 @@ import { secureHeaders } from "hono/secure-headers";
 import { computeStats } from "./analytics";
 import { computeWorkoutArtists } from "./analytics/by-workout";
 import { computeRecords } from "./analytics/records";
+import { computeSession, sessionCards, toDetail, toSummary } from "./analytics/session";
 import { computeGenreTrend } from "./analytics/trends";
 import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError, rateLimited, requireEnv } from "./errors";
-import { buildAuthorizeUrl, exchangeCode } from "./hevy";
+import { addWorkoutImage, getWorkoutMediaCount, buildAuthorizeUrl, exchangeCode, HEVY_MAX_MEDIA, HEVY_PAGE_SIZE } from "./hevy";
 import { consumeState, endSession, issueState, readSession, redirectUri, startSession, type HevySession } from "./hevy-auth";
 import { publicUrl } from "./public-url";
 import { getLastfmUser } from "./lastfm";
 import { asRetryable, clientIp, take } from "./limits";
 import { seal } from "./session";
 import { findPalette } from "./share/palettes";
-import { fetchArt, renderCard } from "./share/render";
-import { SHARE_CARDS, SHARE_FORMATS, type ShareCard, type ShareFormat } from "./share/options";
-import { deleteUserData, readExerciseData, readWorkouts } from "./sync";
+import { fetchArt, renderCard, renderNode } from "./share/render";
+import { DEFAULT_SESSION_LAYOUT, SESSION_CARDS, SESSION_LAYOUTS, SHARE_CARDS, SHARE_FORMATS, type SessionCard, type SessionLayout, type ShareCard, type ShareFormat } from "./share/options";
+import { buildSessionCard, SESSION_SIZE, sessionArtUrls } from "./share/session-templates";
+import { countWorkouts, deleteUserData, hasAllWorkouts, MAX_HEVY_PAGES, readExerciseData, readHevyImages, readWorkoutExercises, readWorkouts, recordHevyImage, saveMediaCount } from "./sync";
 import { initialSnapshot, reduceSyncEvent, sameSnapshot, TERMINAL_STATUSES, type SyncEvent } from "./sync-events";
 import { deleteRun, finishRun, insertRun, latestRun, queuePosition, runIds } from "./sync-runs";
 import { syncTokenPurpose, type SyncParams, type SyncToken } from "./sync-workflow";
@@ -30,9 +32,14 @@ import {
   type GenreTrendResponse,
   type PersonalRecordsResponse,
   type RecordKind,
+  type SessionDetail,
+  type SessionHevyImageResponse,
+  type SessionHevyStateResponse,
+  type SessionsResponse,
   type StatsResponse,
   type SyncRun,
   type SyncRunResponse,
+  type SyncScope,
   type SyncSnapshot,
   type WorkoutArtistsResponse,
 } from "./types";
@@ -53,10 +60,11 @@ const app = new Hono<{ Bindings: Env }>().basePath("/api");
 /* ---------- Middleware ---------- */
 
 // The API responses hold personal data. Browsers and proxies must not cache them.
+// An image is the exception: its route lets only the browser of the user keep it for a short time.
 app.use(secureHeaders());
 app.use(async (c, next) => {
   await next();
-  c.header("Cache-Control", "no-store");
+  if (!(c.res.ok && c.res.headers.get("Content-Type") === "image/png")) c.header("Cache-Control", "no-store");
 });
 
 /**
@@ -243,37 +251,59 @@ const PING_MS = 15_000;
 
 const isActive = (run: SyncRun) => ACTIVE_SYNC_STATUSES.includes(run.status);
 
+/** The response of the sync routes: the newest run of the user, and the state of the year cache. */
+async function syncResponse(db: D1Database, hevyUserId: string): Promise<SyncRunResponse> {
+  const [run, yearReady] = await Promise.all([latestRun(db, hevyUserId), hasAllWorkouts(db, hevyUserId)]);
+  return { run, yearReady };
+}
+
 /** Returns the newest sync run of the user. */
 app.get("/sync", async (c) => {
   const user = await requireLimitedHevyUser(c);
   await ensureSchema(c.env.DB);
-  return c.json<SyncRunResponse>({ run: await latestRun(c.env.DB, user.userId) });
+  return c.json<SyncRunResponse>(await syncResponse(c.env.DB, user.userId));
 });
 
 /**
  * Starts a sync run, or returns the run that is in progress.
  * The run gets the Hevy access token, encrypted and bound to the run ID. The refresh token stays in the cookie.
+ * Body: `{ scope?: "year" | "recent", older?: boolean }`. The default scope is "year".
+ * With the "recent" scope, `older: true` gets the Hevy page of workouts after the cached workouts.
  */
-app.post("/sync", async (c) => {
+app.post("/sync", smallBody, async (c) => {
+  const body = await readJson(c);
+  const scope: SyncScope = body.scope === undefined ? "year" : (body.scope as SyncScope);
+  if (scope !== "year" && scope !== "recent") throw new ApiError("invalid_request", 400, "scope must be year or recent.");
+  if (body.older !== undefined && typeof body.older !== "boolean") throw new ApiError("invalid_request", 400, "older must be true or false.");
+  const older = scope === "recent" && body.older === true;
   const lastfm = requireLastfmName(c);
   const session = await requireLimitedHevyUser(c, { minValidSeconds: SYNC_TOKEN_SECONDS });
   const db = c.env.DB;
   await ensureSchema(db);
 
   const latest = await latestRun(db, session.userId);
-  const recent = latest?.status === "done" && latest.finishedAt !== null && nowSeconds() - latest.finishedAt < RESTART_COOLDOWN;
-  if (latest && (isActive(latest) || recent)) return c.json<SyncRunResponse>({ run: latest });
+  const recent =
+    !older &&
+    latest?.status === "done" &&
+    latest.scope === scope &&
+    latest.finishedAt !== null &&
+    nowSeconds() - latest.finishedAt < RESTART_COOLDOWN;
+  if (latest && (isActive(latest) || recent)) return c.json<SyncRunResponse>(await syncResponse(db, session.userId));
 
   const runId = `sync-${session.userId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 70)}-${Date.now()}`;
-  if (!(await insertRun(db, runId, session.userId, lastfm.toLowerCase()))) {
+  if (!(await insertRun(db, runId, session.userId, lastfm.toLowerCase(), scope))) {
     // Another request started a run at the same time.
-    return c.json<SyncRunResponse>({ run: await latestRun(db, session.userId) });
+    return c.json<SyncRunResponse>(await syncResponse(db, session.userId));
   }
+  // The page after the cached workouts. Hevy gives the workouts from newest to oldest.
+  const page = older ? Math.min(MAX_HEVY_PAGES, Math.floor((await countWorkouts(db, session.userId)) / HEVY_PAGE_SIZE) + 1) : 1;
   const token: SyncToken = { accessToken: session.accessToken, expiresAt: session.expiresAt };
   const params: SyncParams = {
     hevyUserId: session.userId,
     lastfmName: lastfm,
     sealed: await seal(requireEnv(c.env, "SESSION_SECRET"), syncTokenPurpose(runId), token),
+    scope,
+    page,
   };
   try {
     await exports.SyncWorkflow.create({ id: runId, params });
@@ -284,7 +314,7 @@ app.post("/sync", async (c) => {
       retryAfter: 10,
     });
   }
-  return c.json<SyncRunResponse>({ run: await latestRun(db, session.userId) });
+  return c.json<SyncRunResponse>(await syncResponse(db, session.userId));
 });
 
 /**
@@ -368,7 +398,7 @@ app.post("/sync/continue", smallBody, async (c) => {
   if (run?.status !== "waiting_fit") throw new ApiError("invalid_request", 400, "The sync is not waiting for an answer.");
   const instance = await exports.SyncWorkflow.get(run.runId);
   await instance.sendEvent({ type: "fit", payload: { continue: body.continue } });
-  return c.json<SyncRunResponse>({ run: await latestRun(c.env.DB, user.userId) });
+  return c.json<SyncRunResponse>(await syncResponse(c.env.DB, user.userId));
 });
 
 /** Cancels the run that is in progress. The cache keeps the work that the run did. */
@@ -385,7 +415,7 @@ app.post("/sync/cancel", async (c) => {
     }
     await finishRun(db, run.runId, { status: "cancelled" });
   }
-  return c.json<SyncRunResponse>({ run: await latestRun(db, user.userId) });
+  return c.json<SyncRunResponse>(await syncResponse(db, user.userId));
 });
 
 /* ---------- Cached data ---------- */
@@ -520,6 +550,139 @@ app.get("/share/:card", async (c) => {
     "Content-Type": "image/png",
     "Cache-Control": "private, max-age=300",
   });
+});
+
+/* ---------- Workout images ---------- */
+
+const WORKOUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DAY_SECONDS = 86_400;
+
+/** Reads the cached workouts of the year with their tracks and their exercises. */
+async function readSessionData(db: D1Database, hevyUserId: string, lastfm: string | null) {
+  const [{ workouts }, { exercises }] = await Promise.all([readWorkouts(db, hevyUserId, lastfm), readExerciseData(db, hevyUserId)]);
+  return { workouts, exercises };
+}
+
+/** Reads one cached workout of the year and calculates its session. The function reads only the data of that workout. */
+async function readWorkoutSession(db: D1Database, hevyUserId: string, lastfm: string | null, id: string) {
+  const [{ workouts }, exercises] = await Promise.all([readWorkouts(db, hevyUserId, lastfm, id), readWorkoutExercises(db, hevyUserId, id)]);
+  const workout = workouts[0];
+  if (!workout) throw new ApiError("not_found", 404, "This workout is not in the cache.");
+  return computeSession(workout, exercises);
+}
+
+/** The workouts that the user can make images of. */
+app.get("/sessions", async (c) => {
+  const user = await requireLimitedHevyUser(c);
+  const db = c.env.DB;
+  const { workouts, exercises } = await readSessionData(db, user.userId, lastfmName(c));
+  const oldest = workouts.at(-1);
+  // Hevy has no older workouts of the year when a year sync got all workouts, or when the oldest cached workout is in the first day of the year.
+  const canLoadOlder = !(await hasAllWorkouts(db, user.userId)) && workouts.length > 0 && (oldest?.startTime ?? 0) >= YEAR_START + DAY_SECONDS;
+  const hevy = await readHevyImages(db, user.userId);
+  return c.json<SessionsResponse>({
+    workouts: workouts.map((w) => {
+      const state = hevy.get(w.id);
+      return {
+        ...toSummary(computeSession(w, exercises.get(w.id) ?? [])),
+        hevyMedia: state?.media ?? null,
+        hevyMaxMedia: HEVY_MAX_MEDIA,
+        hevySent: (state?.sent ?? []).filter((card): card is SessionCard => SESSION_CARDS.includes(card as SessionCard)),
+      };
+    }),
+    canLoadOlder,
+  });
+});
+
+/** The music of one workout as text, for the descriptions of its images. */
+app.get("/sessions/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!WORKOUT_ID.test(id)) throw new ApiError("invalid_request", 400, "The workout ID is not valid.");
+  const user = await requireLimitedHevyUser(c);
+  return c.json<SessionDetail>(toDetail(await readWorkoutSession(c.env.DB, user.userId, lastfmName(c), id)));
+});
+
+/** Checks the parameters of a workout image, then renders the image as a PNG. */
+async function renderSessionImage(c: Ctx): Promise<{ user: HevySession; id: string; png: Uint8Array }> {
+  const { id, card } = c.req.param();
+  const { palette: paletteId = "concrete", layout = DEFAULT_SESSION_LAYOUT, tz = "UTC" } = c.req.query();
+  if (!SESSION_LAYOUTS.includes(layout as SessionLayout)) {
+    throw new ApiError("invalid_request", 400, `layout must be one of ${SESSION_LAYOUTS.join(", ")}.`);
+  }
+  if (!validTimeZone(tz)) throw new ApiError("invalid_request", 400, "tz must be an IANA time zone.");
+  if (!WORKOUT_ID.test(id)) throw new ApiError("invalid_request", 400, "The workout ID is not valid.");
+  if (!SESSION_CARDS.includes(card as SessionCard)) {
+    throw new ApiError("invalid_request", 400, `card must be one of ${SESSION_CARDS.join(", ")}.`);
+  }
+  const palette = findPalette(paletteId);
+  if (!palette) throw new ApiError("invalid_request", 400, "palette is not a known palette.");
+
+  const user = await requireLimitedHevyUser(c);
+  const session = await readWorkoutSession(c.env.DB, user.userId, lastfmName(c), id);
+  if (!sessionCards(session).includes(card as SessionCard)) throw new ApiError("not_found", 404, "This workout has no data for this image.");
+
+  const urls = sessionArtUrls(card as SessionCard, session);
+  const art = new Map<string, string>();
+  (await Promise.all(urls.map((url) => fetchArt(url)))).forEach((data, i) => {
+    if (data) art.set(urls[i], data);
+  });
+  const node = buildSessionCard(card as SessionCard, palette, { session, art, layout: layout as SessionLayout, user: user.username || null, timeZone: tz });
+  if (!node) throw new ApiError("not_found", 404, "This workout has no data for this image.");
+  return { user, id, png: await renderNode(node, SESSION_SIZE, SESSION_SIZE) };
+}
+
+/**
+ * Gets the number of images and videos of one workout from Hevy, and saves it in the cache.
+ * The user can remove an image in Hevy, so the client calls this route before it shows that a workout is full.
+ */
+app.get("/sessions/:id/hevy", async (c) => {
+  const id = c.req.param("id");
+  if (!WORKOUT_ID.test(id)) throw new ApiError("invalid_request", 400, "The workout ID is not valid.");
+  const user = await requireLimitedHevyUser(c);
+  const res = await gated("hevy", () => getWorkoutMediaCount(user, id));
+  if (!res.ok) throw rateLimited("hevy", res.waitMs / 1000);
+  const sent = await saveMediaCount(c.env.DB, user.userId, id, res.value);
+  return c.json<SessionHevyStateResponse>({
+    media: res.value,
+    maxMedia: HEVY_MAX_MEDIA,
+    sent: sent.filter((card): card is SessionCard => SESSION_CARDS.includes(card as SessionCard)),
+  });
+});
+
+/**
+ * A square PNG (1080 × 1080) of one card of one workout.
+ * Query:
+ * - `palette`: an ID from worker/share/palettes.ts.
+ * - `layout`: "feed" or "share" (see worker/share/options.ts). The default is "feed".
+ * - `tz`: an IANA time zone for the date of the "feed" layout. The default is UTC.
+ */
+app.get("/sessions/:id/:card", async (c) => {
+  const { png } = await renderSessionImage(c);
+  return c.body(png.slice().buffer, 200, {
+    "Content-Type": "image/png",
+    "Cache-Control": "private, max-age=300",
+  });
+});
+
+/**
+ * Renders one square image of a workout and adds it to the workout in Hevy. The parameters are those of the GET route.
+ * Returns the number of images and videos that the workout has in Hevy.
+ *
+ * Caution: this route changes the Hevy account of the user. A client must call it only for an action of the user.
+ */
+app.post("/sessions/:id/:card/hevy", async (c) => {
+  const { user, id, png } = await renderSessionImage(c);
+  let res;
+  try {
+    res = await gated("hevy", () => addWorkoutImage(user, id, png));
+  } catch (err) {
+    // Hevy tells that the workout is full, so the cache gets that number.
+    if (err instanceof ApiError && err.status === 409) await saveMediaCount(c.env.DB, user.userId, id, HEVY_MAX_MEDIA);
+    throw err;
+  }
+  if (!res.ok) throw rateLimited("hevy", res.waitMs / 1000);
+  await recordHevyImage(c.env.DB, user.userId, id, c.req.param("card"), res.value);
+  return c.json<SessionHevyImageResponse>({ media: res.value, maxMedia: HEVY_MAX_MEDIA }, 201);
 });
 
 /* ---------- Errors and unknown routes ---------- */

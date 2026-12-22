@@ -7,8 +7,13 @@ import type {
   RateLimitScope,
   RecordKind,
   RetryableCode,
+  SessionDetail,
+  SessionHevyImageResponse,
+  SessionHevyStateResponse,
+  SessionsResponse,
   StatsResponse,
   SyncRunResponse,
+  SyncScope,
   SyncSnapshot,
   SyncStatus,
   TrendBucket,
@@ -17,8 +22,8 @@ import type {
 } from "../worker/types";
 
 export type * from "../worker/types";
-import type { ShareCard, ShareFormat } from "../worker/share/options";
-export type { ShareCard, ShareFormat };
+import type { SessionCard, SessionLayout, ShareCard, ShareFormat } from "../worker/share/options";
+export type { SessionCard, SessionLayout, ShareCard, ShareFormat };
 
 export class ApiRequestError extends Error {
   readonly code: string;
@@ -219,9 +224,13 @@ export function getSync(options?: WaitOptions): Promise<SyncRunResponse> {
   return withWait(() => request("/api/sync", { signal: options?.signal }), options);
 }
 
-/** Starts a sync run on the server, or gets the run that is in progress. */
-export function startSync(options?: WaitOptions): Promise<SyncRunResponse> {
-  return withWait(() => post("/api/sync", undefined, options?.signal), options);
+/**
+ * Starts a sync run on the server, or gets the run that is in progress.
+ * "year" gets all workouts of the year. "recent" gets the most recent workouts, for the workout images.
+ * With "recent", `older` gets the workouts before the cached workouts.
+ */
+export function startSync(scope: SyncScope = "year", older = false, options?: WaitOptions): Promise<SyncRunResponse> {
+  return withWait(() => post("/api/sync", older ? { scope, older } : { scope }, options?.signal), options);
 }
 
 /** Answers the fit question of a run that waits for it. */
@@ -250,6 +259,38 @@ export function watchSync(onSnapshot: (snapshot: SyncSnapshot) => void, onError:
     if (source.readyState === EventSource.CLOSED) onError();
   };
   return () => source.close();
+}
+
+/* ---------- Workout images ---------- */
+
+/** Gets the workouts that the user can make images of, from newest to oldest. */
+export function getSessions(options?: WaitOptions): Promise<SessionsResponse> {
+  return withWait(() => request("/api/sessions", { signal: options?.signal }), options);
+}
+
+/** Gets the music of one workout as text, for the descriptions of its images. */
+export function getSessionDetail(id: string, signal?: AbortSignal): Promise<SessionDetail> {
+  return withWait(() => request(`/api/sessions/${encodeURIComponent(id)}`, { signal }), { signal });
+}
+
+/** Gets the state of one workout in Hevy now: the number of images and videos, and the cards from the app. */
+export function getSessionHevyState(id: string, signal?: AbortSignal): Promise<SessionHevyStateResponse> {
+  return withWait(() => request(`/api/sessions/${encodeURIComponent(id)}/hevy`, { signal }), { signal });
+}
+
+/** Gets one square image of a workout as a PNG blob. It waits and tries again when a rate limit stops the request. */
+export function getSessionImage(id: string, card: SessionCard, palette: string, layout: SessionLayout, signal?: AbortSignal): Promise<Blob> {
+  const query = new URLSearchParams({ palette, layout, tz: timeZone() });
+  return withWait(() => imageRequest(`/api/sessions/${encodeURIComponent(id)}/${card}?${query}`, signal), { signal });
+}
+
+/**
+ * Adds one square image of a workout to the workout in Hevy. The Worker renders the image again and sends it to Hevy.
+ * It waits and tries again only when a rate limit stops the request before Hevy gets the image.
+ */
+export function addSessionImageToHevy(id: string, card: SessionCard, palette: string, layout: SessionLayout): Promise<SessionHevyImageResponse> {
+  const query = new URLSearchParams({ palette, layout, tz: timeZone() });
+  return withWait(() => post(`/api/sessions/${encodeURIComponent(id)}/${card}/hevy?${query}`));
 }
 
 /* ---------- Share images ---------- */
@@ -289,8 +330,13 @@ export function shareImageUrl({ card, format, palette, workout, kind, pr }: Shar
 }
 
 /** Gets a share image as a PNG blob. */
-export async function getShareImage(params: ShareImageParams, signal?: AbortSignal): Promise<Blob> {
-  const res = await fetch(shareImageUrl(params), { signal });
+export function getShareImage(params: ShareImageParams, signal?: AbortSignal): Promise<Blob> {
+  return imageRequest(shareImageUrl(params), signal);
+}
+
+/** Gets an image from the Worker as a blob. An error response gives an `ApiRequestError`. */
+async function imageRequest(url: string, signal?: AbortSignal): Promise<Blob> {
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     const err = ((await res.json().catch(() => null)) as ApiErrorBody | null)?.error;
     throw new ApiRequestError(res.status, err?.code ?? "network_error", err?.message ?? `Request failed (${res.status}).`, err?.retryAfter, err?.scope);

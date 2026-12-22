@@ -27,11 +27,14 @@ export const FONT: Record<FontName, Style> = {
   "body-bold": { fontFamily: "Archivo", fontWeight: 700 },
 };
 
+/** The characters of the fallback fonts that are 1 em wide: Chinese, Japanese, and Korean characters, full-width forms, and emoji. */
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+
 /** The width of the text in em, with letter spacing in em between the characters. */
 export function measure(text: string, font: FontName, tracking = 0): number {
   const table = ADVANCE[font];
   let width = 0;
-  for (const ch of text) width += table[ch] ?? FALLBACK_ADVANCE[font];
+  for (const ch of text) width += table[ch] ?? (WIDE.test(ch) ? 1 : FALLBACK_ADVANCE[font]);
   return width + tracking * Math.max(0, [...text].length - 1);
 }
 
