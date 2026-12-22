@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from "cloudflare:workers";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError } from "./errors";
-import { listWorkoutEvents, type HevyCredential } from "./hevy";
+import { getExerciseHistory, listWorkoutEvents, type HevyCredential } from "./hevy";
 import {
   decideFit,
   densityFromTotal,
@@ -15,6 +15,7 @@ import {
   artistsNeedingTags,
   countScrobbles,
   artNeedingLookup,
+  exercisesNeedingBests,
   fetchDeezerArt,
   fetchArtistTags,
   fetchContext,
@@ -26,6 +27,8 @@ import {
   MAX_HEVY_PAGES,
   readProfile,
   recentWorkouts,
+  saveExerciseBest,
+  toIso,
   saveProfile,
   saveWorkoutEvents,
   toPlanWorkout,
@@ -225,6 +228,33 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
         await finishWorkoutSync(db, hevyUserId, startedAt);
         return { done: true };
       });
+
+      /* Hevy: the bests before the year of the top exercises, one step for each exercise. */
+      const { ids } = await step.do("hevy bests", async () => ({ ids: await exercisesNeedingBests(db, hevyUserId) }));
+      for (const id of ids) {
+        const out = await this.gatedStep(step, `hevy best ${id}`, async () => {
+          const credential = await this.credential(params.sealed, runId);
+          if (!credential) return { expired: true as const };
+          try {
+            const res = await gated("hevy", () => getExerciseHistory(credential, id, toIso(YEAR_START)));
+            if (!res.ok) throw new GateWait(res);
+            await saveExerciseBest(db, hevyUserId, id, res.value);
+            return { saved: true };
+          } catch (err) {
+            if (err instanceof ApiError && err.code === "session_expired") return { expired: true as const };
+            // Hevy has no history for the exercise. The exercise has no bests before the year.
+            if (err instanceof ApiError && err.code === "upstream_error") {
+              await saveExerciseBest(db, hevyUserId, id, []);
+              return { saved: true };
+            }
+            throw err;
+          }
+        });
+        if ("expired" in out) {
+          hevyIncomplete = true;
+          break;
+        }
+      }
     }
 
     /* The Last.fm check. */

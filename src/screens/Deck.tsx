@@ -1,6 +1,6 @@
 // The story deck. The user swipes the top card away, taps the left or right edge, or uses the arrow keys.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import type { GenreTrendResponse, RankedItem, RankedSong, StatsResponse, WorkoutArtists } from "../api";
+import type { GenreTrendResponse, PersonalRecord, PersonalRecordsResponse, RankedItem, RankedSong, RecordKind, StatsResponse, WorkoutArtists } from "../api";
 import FitName from "../components/FitName";
 import GenreTimeline from "../components/GenreTimeline";
 import LoadedBar from "../components/LoadedBar";
@@ -9,6 +9,8 @@ import ShareSheet from "./ShareSheet";
 import { plateFor, plural } from "../plates";
 import { longPointLabel } from "../trend-format";
 import { tapEnabled } from "../tap-setting";
+import { RECORD_TITLE } from "../../worker/share/record-format";
+import RecordCard from "./RecordCard";
 
 interface DeckProps {
   stats: StatsResponse;
@@ -16,6 +18,8 @@ interface DeckProps {
   workoutArtists: WorkoutArtists[] | null;
   /** The monthly genre trend. Null if the request failed: the deck then has no trend card. */
   trend: GenreTrendResponse | null;
+  /** The PRs. Null if the request failed: the deck then has no PR cards. */
+  records: PersonalRecordsResponse | null;
   year: number;
   /** The zero-based card to show first. */
   initialCard?: number;
@@ -34,7 +38,7 @@ interface CardDef {
 }
 
 /** A ranked list of the entries after the first. Each entry wears the plate of its rank. */
-function RunnerUps({ items }: { items: { key: string; rank: number; main: string; sub?: string; plays: number }[] }) {
+function RunnerUps({ items }: { items: { key: string; rank: number; main: string; sub?: string; plays: number | string }[] }) {
   if (items.length === 0) return null;
   return (
     <ol className="runners">
@@ -75,7 +79,19 @@ function peakOf(trend: GenreTrendResponse) {
 const songRows = (items: RankedSong[]) =>
   items.slice(1).map((s, i) => ({ key: `${s.artist}-${s.name}`, rank: i + 1, main: s.name, sub: s.artist, plays: s.plays }));
 
-function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconnect, restart, share }: DeckProps & { restart: () => void; share: () => void }): CardDef[] {
+/** A PR card. The body shows one PR as the hero, and the user can choose another PR. */
+function recordCard(kind: RecordKind, items: PersonalRecord[]): CardDef | null {
+  if (items.length === 0) return null;
+  return {
+    id: `records-${kind}`,
+    title: `${RECORD_TITLE[kind]} PRs`,
+    ground: kind === "heaviest" ? "var(--ink)" : "var(--concrete)",
+    ink: kind === "heaviest" ? "var(--steel)" : "var(--ink)",
+    body: <RecordCard kind={kind} items={items} />,
+  };
+}
+
+function buildCards({ stats, workoutArtists, trend, records, year, onSyncAgain, onDisconnect, restart, share }: DeckProps & { restart: () => void; share: () => void }): CardDef[] {
   const { totals, topGenres, topArtists, topSongs } = stats;
   const cards: CardDef[] = [];
 
@@ -245,6 +261,11 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
     });
   }
 
+  for (const kind of ["heaviest", "volume"] as const) {
+    const card = records ? recordCard(kind, records[kind]) : null;
+    if (card) cards.push(card);
+  }
+
   for (const w of (workoutArtists ?? []).slice(0, WORKOUT_CARDS)) {
     const top = w.topArtists[0];
     if (!top) continue;
@@ -275,25 +296,27 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
     ground: "var(--steel)",
     ink: "var(--ink)",
     body: (
-      <div className="card-body">
+      <div className="card-body card-body--fit">
         <h2 className="display">
           Heavy
           <br />
           Rotation {year}
         </h2>
-        <PlateStack
-          count={Math.max(1, topGenres.length)}
-          motion="drop"
-          className="card-stack card-stack--end"
-          rimText={`${[topGenres[0]?.name, topArtists[0]?.name, topSongs[0]?.name].filter(Boolean).join(" · ")} · `.toUpperCase()}
-          hubIsText
-          hub={
-            <span className="hub-count">
-              <span className="num">{year}</span>
-              <span>loaded</span>
-            </span>
-          }
-        />
+        <div className="card-stack-fit">
+          <PlateStack
+            count={Math.max(1, topGenres.length)}
+            motion="drop"
+            className="card-stack card-stack--end"
+            rimText={`${[topGenres[0]?.name, topArtists[0]?.name, topSongs[0]?.name].filter(Boolean).join(" · ")} · `.toUpperCase()}
+            hubIsText
+            hub={
+              <span className="hub-count">
+                <span className="num">{year}</span>
+                <span>loaded</span>
+              </span>
+            }
+          />
+        </div>
         <dl className="summary">
           {topGenres[0] && (
             <div>
@@ -340,6 +363,12 @@ function buildCards({ stats, workoutArtists, trend, year, onSyncAgain, onDisconn
   return cards;
 }
 
+/**
+ * A control in a card that has this attribute is a place where a swipe can start.
+ * A tap on the control goes to the control. The deck does not change the card.
+ */
+const SWIPE_THROUGH = "[data-swipe-through]";
+
 /** The distance in pixels that a drag must pass to change the card. */
 const SWIPE_DISTANCE = 80;
 /** The drag speed in pixels per millisecond that changes the card on a short flick. */
@@ -347,8 +376,11 @@ const SWIPE_SPEED = 0.5;
 
 export default function Deck(props: DeckProps) {
   const [index, setIndex] = useState(props.initialCard ?? 0);
-  const [drag, setDrag] = useState<number | null>(null);
-  const start = useRef<{ x: number; y: number; t: number; id: number } | null>(null);
+  // The drag moves the active card directly in the DOM, so that a pointer move does not render the deck again.
+  const [dragging, setDragging] = useState(false);
+  const start = useRef<{ x: number; y: number; t: number; id: number; moving: boolean; onControl: boolean } | null>(null);
+  const deckRef = useRef<HTMLDivElement>(null);
+  const frame = useRef(0);
 
   const [sharing, setSharing] = useState(false);
   const restart = useCallback(() => setIndex(0), []);
@@ -356,7 +388,22 @@ export default function Deck(props: DeckProps) {
   const cards = buildCards({ ...props, restart, share });
   const last = cards.length - 1;
 
-  const go = useCallback((delta: number) => setIndex((i) => Math.max(0, Math.min(last, i + delta))), [last]);
+  /** True when the focus was in a card when the card changed. The new card then gets the focus. */
+  const focusInCard = useRef(false);
+  const go = useCallback(
+    (delta: number) => {
+      focusInCard.current = document.activeElement instanceof HTMLElement && document.activeElement.closest(".card") !== null;
+      setIndex((i) => Math.max(0, Math.min(last, i + delta)));
+    },
+    [last],
+  );
+
+  // The old card becomes inert, so the focus moves to the new card. Otherwise the focus goes back to the page.
+  useEffect(() => {
+    if (!focusInCard.current) return;
+    focusInCard.current = false;
+    deckRef.current?.querySelector<HTMLElement>(".card.is-active")?.focus({ preventScroll: true });
+  }, [index]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -369,9 +416,12 @@ export default function Deck(props: DeckProps) {
   }, [go]);
 
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button, a")) return;
-    start.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    const target = e.target as HTMLElement;
+    const onControl = target.closest(SWIPE_THROUGH) !== null;
+    if (e.button !== 0 || (!onControl && target.closest("button, a"))) return;
+    start.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, moving: false, onControl };
+    // On a control, the capture starts with the drag. A tap then stays on the control, so the control gets its click.
+    if (!onControl) e.currentTarget.setPointerCapture(e.pointerId);
   }
 
   function onPointerMove(e: PointerEvent<HTMLDivElement>) {
@@ -379,8 +429,31 @@ export default function Deck(props: DeckProps) {
     if (!s || s.id !== e.pointerId) return;
     const dx = e.clientX - s.x;
     // Ignore mostly vertical movement, so that a tall card can still scroll.
-    if (drag === null && Math.abs(dx) < 8) return;
-    setDrag(dx);
+    if (!s.moving) {
+      if (Math.abs(dx) < 8) return;
+      s.moving = true;
+      if (s.onControl) e.currentTarget.setPointerCapture(e.pointerId);
+      deckRef.current?.classList.add("is-dragging");
+      setDragging(true);
+    }
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const card = deckRef.current?.querySelector<HTMLElement>(".card.is-active");
+      if (card) card.style.transform = `translateX(${dx}px) rotate(${dx / 22}deg)`;
+    });
+  }
+
+  /**
+   * Ends a drag. When the card stays, it moves back to the center with the normal transition.
+   * When the card changes, the render gives the card its new position, and the transition starts from the drag position.
+   */
+  function endDrag(cardStays: boolean) {
+    cancelAnimationFrame(frame.current);
+    const deck = deckRef.current;
+    deck?.classList.remove("is-dragging");
+    const card = deck?.querySelector<HTMLElement>(".card.is-active");
+    if (card && cardStays) card.style.transform = "none";
+    setDragging(false);
   }
 
   function onPointerUp(e: PointerEvent<HTMLDivElement>) {
@@ -389,19 +462,22 @@ export default function Deck(props: DeckProps) {
     if (!s || s.id !== e.pointerId) return;
     const dx = e.clientX - s.x;
     const speed = Math.abs(dx) / Math.max(1, performance.now() - s.t);
-    setDrag(null);
+    const swipe = s.moving && (Math.abs(dx) > SWIPE_DISTANCE || speed > SWIPE_SPEED);
+    const target = index + (dx < 0 ? 1 : -1);
+    if (s.moving) endDrag(!swipe || target < 0 || target > last);
     if (Math.abs(dx) < 8 && Math.abs(e.clientY - s.y) < 8) {
-      // A tap: the left third goes back, the rest goes forward.
-      if (!tapEnabled()) return;
+      // A tap: the left third goes back, the rest goes forward. A tap on a control goes to the control.
+      if (s.onControl || !tapEnabled()) return;
       const box = e.currentTarget.getBoundingClientRect();
       go(e.clientX - box.left < box.width / 3 ? -1 : 1);
       return;
     }
-    if (Math.abs(dx) > SWIPE_DISTANCE || speed > SWIPE_SPEED) go(dx < 0 ? 1 : -1);
+    if (swipe) go(dx < 0 ? 1 : -1);
   }
 
   return (
     <main className="screen deck-screen">
+      <h1 className="visually-hidden">Your {props.year} in workout music</h1>
       <ol className="deck-progress" aria-hidden="true">
         {cards.map((c, i) => (
           <li
@@ -413,14 +489,17 @@ export default function Deck(props: DeckProps) {
       </ol>
 
       <div
-        className={`deck${drag !== null ? " is-dragging" : ""}`}
+        ref={deckRef}
+        className={`deck${dragging ? " is-dragging" : ""}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={() => {
+          const moving = start.current?.moving;
           start.current = null;
-          setDrag(null);
+          if (moving) endDrag(true);
         }}
+        role="region"
         aria-roledescription="carousel"
         aria-label="Your year in workout music"
       >
@@ -428,18 +507,21 @@ export default function Deck(props: DeckProps) {
           const offset = i - index;
           let transform: string;
           if (offset < 0) transform = "translateX(-125%) rotate(-10deg)";
-          else if (offset === 0) transform = drag !== null ? `translateX(${drag}px) rotate(${drag / 22}deg)` : "none";
-          else if (offset === 1) transform = "translateY(12px) scale(0.955)";
-          else transform = "translateY(22px) scale(0.92)";
+          // The drag sets the transform of the active card directly. See onPointerMove.
+          else if (offset === 0) transform = "none";
+          // The CSS sets the distance that each card under the active card hangs below it.
+          else if (offset === 1) transform = "translateY(var(--peek-1)) scale(0.955)";
+          else transform = "translateY(var(--peek-2)) scale(0.92)";
           return (
             <section
               key={c.id}
               className={`card${offset === 0 ? " is-active" : ""}`}
-              style={{ transform, zIndex: cards.length - i, background: c.ground, color: c.ink, visibility: offset > 2 ? "hidden" : undefined }}
+              style={{ transform, zIndex: cards.length - i, "--ground": c.ground, background: c.ground, color: c.ink, visibility: offset > 2 ? "hidden" : undefined } as CSSProperties}
               aria-roledescription="slide"
               aria-label={`${i + 1} of ${cards.length}: ${c.title}`}
               aria-hidden={offset !== 0}
               inert={offset !== 0}
+              tabIndex={offset === 0 ? -1 : undefined}
             >
               {c.body}
             </section>
@@ -459,7 +541,7 @@ export default function Deck(props: DeckProps) {
         </button>
       </nav>
       {sharing && (
-        <ShareSheet stats={props.stats} workoutArtists={props.workoutArtists} year={props.year} onClose={() => setSharing(false)} />
+        <ShareSheet stats={props.stats} workoutArtists={props.workoutArtists} records={props.records} year={props.year} onClose={() => setSharing(false)} />
       )}
     </main>
   );

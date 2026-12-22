@@ -12,7 +12,7 @@ import type { RateLimitScope, SyncPhase, SyncProgress, SyncRun, SyncSnapshot, Sy
  * because `subscribe()` sends the full history again, and the row can show a later status.
  *
  * The step names come from worker/sync-workflow.ts:
- * - "start", "hevy p{page} t{n}", "hevy done": the workouts phase.
+ * - "start", "hevy p{page} t{n}", "hevy done", "hevy bests", "hevy best {exerciseTemplateId} t{n}": the workouts phase.
  * - "lastfm total t{n}", "sample t{n}": the check phase.
  * - "plan r{round}", "range r{round}.{i} t{n}": the music phase.
  * - "genre plan r{round}", "genre r{round}.{i} t{n}": the genres phase.

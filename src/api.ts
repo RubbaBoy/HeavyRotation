@@ -3,7 +3,9 @@ import type {
   GenreTrendResponse,
   HevyMeResponse,
   LastfmMeResponse,
+  PersonalRecordsResponse,
   RateLimitScope,
+  RecordKind,
   RetryableCode,
   StatsResponse,
   SyncRunResponse,
@@ -183,6 +185,11 @@ export function getWorkoutArtists(options?: WaitOptions): Promise<WorkoutArtists
   return withWait(() => request("/api/stats/workouts", { signal: options?.signal }), options);
 }
 
+/** Gets the heaviest PRs and the volume PRs of the year, with the song of each PR (see worker/analytics/records.ts). */
+export function getPersonalRecords(options?: WaitOptions): Promise<PersonalRecordsResponse> {
+  return withWait(() => request("/api/stats/prs", { signal: options?.signal }), options);
+}
+
 export interface GenreTrendParams {
   /** The length of one point. The default is "month". */
   bucket?: TrendBucket;
@@ -254,12 +261,30 @@ export interface ShareImageParams {
   palette: string;
   /** For the workout card: the index of the workout type in `getWorkoutArtists`. */
   workout?: number;
+  /** For the record and records cards: the list of PRs. */
+  kind?: RecordKind;
+  /** For the record card: the index of the PR in its list. */
+  pr?: number;
+}
+
+/** The time zone of the browser, for the dates on the share images. */
+function timeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
 }
 
 /** The URL of a share image (see worker/share). */
-export function shareImageUrl({ card, format, palette, workout }: ShareImageParams): string {
+export function shareImageUrl({ card, format, palette, workout, kind, pr }: ShareImageParams): string {
   const query = new URLSearchParams({ format, palette });
   if (card === "workout") query.set("workout", String(workout ?? 0));
+  if (card === "record" || card === "records") {
+    query.set("kind", kind ?? "heaviest");
+    query.set("tz", timeZone());
+  }
+  if (card === "record") query.set("pr", String(pr ?? 0));
   return `/api/share/${card}?${query}`;
 }
 

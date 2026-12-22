@@ -2,7 +2,8 @@
 
 # The Hevy OAuth app: https://developers.hevy.com/apps
 #   Scope: read-workout
-#   Redirect URIs: http://localhost:5173/api/hevy/callback and <production URL>/api/hevy/callback
+#   Redirect URIs: http://localhost:5173/api/hevy/callback and https://heavyrotation.yarr.is/api/hevy/callback
+#   To open the dev server over Tailscale, also add https://<machine>.<tailnet>.ts.net/api/hevy/callback (see README.md).
 HEVY_CLIENT_ID=
 HEVY_CLIENT_SECRET=
 

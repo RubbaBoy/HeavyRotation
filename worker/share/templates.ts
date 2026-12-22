@@ -1,12 +1,13 @@
 // The layouts of the share images. Each card has a story layout (1080 × 1920) and a square layout (1080 × 1080).
 // The text is in the first person, because the user posts the image.
 
-import type { RankedItem, StatsResponse, WorkoutArtists } from "../types";
+import type { PersonalRecord, RankedItem, RecordKind, StatsResponse, WorkoutArtists } from "../types";
 import { clip, fitLines, h, plural, formatCount, type Child, type Node } from "./nodes";
 import type { SharePalette } from "./palettes";
-import { display, header, loadedBar, miniPlate, plateStack, runnerList, text, type Hub } from "./parts";
+import { display, footer, header, loadedBar, miniPlate, plateStack, runnerList, text, upArrow, type Hub } from "./parts";
 
-import type { ShareCard, ShareFormat } from "./options";
+import { SITE_HOST, type ShareCard, type ShareFormat } from "./options";
+import { formatLb, gainLb, RECORD_TITLE, recordDate, recordLb, setText, shortExercise, songText } from "./record-format";
 
 export const SIZE: Record<ShareFormat, { width: number; height: number }> = {
   story: { width: 1080, height: 1920 },
@@ -20,8 +21,14 @@ export interface ShareData {
   stats: StatsResponse;
   /** The workout type of the workout card, or null for the other cards. */
   workout: WorkoutArtists | null;
-  /** The album art of the top song as a data URL, or null. */
+  /** The album art as a data URL, or null: for the song card, the art of the top song; for the record card, the art of the PR song. */
   songArt: string | null;
+  /** The PRs of the records card, or the one PR of the record card. Null for the other cards. */
+  records: PersonalRecord[] | null;
+  /** The kind of PR of the record and records cards. */
+  recordKind: RecordKind;
+  /** The IANA time zone of the dates. */
+  timeZone: string;
 }
 
 interface Frame {
@@ -33,24 +40,34 @@ interface Frame {
   pad: number;
 }
 
+/**
+ * The margins of each format. Instagram and TikTok draw their controls over the top and the bottom of a story.
+ * Thus, the story keeps its content about 260px away from those edges.
+ */
+const MARGIN: Record<ShareFormat, { x: number; y: number }> = {
+  story: { x: 88, y: 260 },
+  square: { x: 72, y: 72 },
+};
+
 /** Returns null when the data has nothing to show on the card. */
 export function buildCard(card: ShareCard, format: ShareFormat, palette: SharePalette, data: ShareData): Node | null {
   const { width, height } = SIZE[format];
-  const pad = format === "story" ? 88 : 72;
-  const frame: Frame = { format, palette, data, inner: width - pad * 2, pad };
+  const margin = MARGIN[format];
+  const frame: Frame = { format, palette, data, inner: width - margin.x * 2, pad: margin.x };
   const body = BUILDERS[card](frame);
   if (!body) return null;
-  const headSize = format === "story" ? 30 : 26;
+  const lineSize = format === "story" ? 30 : 26;
   // Satori adds padding outside the set size. Thus, an inner frame makes the margins.
   return h("div", { width, height, alignItems: "center", justifyContent: "center", backgroundColor: palette.ground, color: palette.ink }, [
-    h("div", { width: frame.inner, height: height - pad * 2, flexDirection: "column", justifyContent: "space-between" }, [
-      header(data.year, data.user, frame.inner, headSize, palette),
+    h("div", { width: frame.inner, height: height - margin.y * 2, flexDirection: "column", justifyContent: "space-between" }, [
+      header(data.year, data.user, frame.inner, lineSize, palette),
       ...body,
+      footer(SITE_HOST, frame.inner, lineSize, palette),
     ]),
   ]);
 }
 
-const BUILDERS: Record<ShareCard, (f: Frame) => Child[] | null> = { year, genres, song, artist, workout };
+const BUILDERS: Record<ShareCard, (f: Frame) => Child[] | null> = { year, genres, song, artist, workout, record, records };
 
 function stackRim(stats: StatsResponse) {
   const parts = [stats.topGenres[0]?.name, stats.topArtists[0]?.name, stats.topSongs[0]?.name].filter(Boolean);
@@ -91,14 +108,14 @@ function year(f: Frame): Child[] | null {
 
   if (f.format === "story") {
     return [
-      heading(`My ${y}, loaded`, f.inner, 180, 120, f),
-      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 640, count, palette: f.palette, rimText: stackRim(stats), hub })]),
+      heading(`My ${y}, loaded`, f.inner, 160, 110, f),
+      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 520, count, palette: f.palette, rimText: stackRim(stats), hub })]),
       h(
         "div",
         { flexDirection: "column", gap: 28, width: f.inner },
-        rows.filter(([, v]) => v).map(([label, value]) => labeled(label, value as string, f.inner, 92, f)),
+        rows.filter(([, v]) => v).map(([label, value]) => labeled(label, value as string, f.inner, 76, f)),
       ),
-      numbers(f.inner, 84),
+      numbers(f.inner, 72),
     ];
   }
   const side = f.inner - 500 - 56;
@@ -153,9 +170,9 @@ function genres(f: Frame): Child[] | null {
   const hub: Hub = { kind: "count", value: formatCount(items[0].plays), label: "songs" };
   if (f.format === "story") {
     return [
-      heading(title, f.inner, 190, 120, f),
-      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 640, count: items.length, palette: f.palette, hub })]),
-      genreLegend(items, f.inner, 46, f),
+      heading(title, f.inner, 150, 110, f),
+      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 460, count: items.length, palette: f.palette, hub })]),
+      genreLegend(items, f.inner, 40, f),
     ];
   }
   const side = f.inner - 440 - 52;
@@ -187,12 +204,12 @@ function song(f: Frame): Child[] | null {
 
   if (f.format === "story") {
     return [
-      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 640, count: 1, palette: f.palette, rimText, hub })]),
+      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 500, count: 1, palette: f.palette, rimText, hub })]),
       h("div", { flexDirection: "column", gap: 26, width: f.inner }, [
         heading(top.name, f.inner, 170, 110, f),
         lede(42, f.inner),
       ]),
-      rows.length > 0 ? runnerList(rows, 1, f.inner, 40, f.palette) : null,
+      rows.length > 0 ? runnerList(rows, 1, f.inner, 36, f.palette) : null,
     ];
   }
   const side = f.inner - 500 - 52;
@@ -222,11 +239,11 @@ function artist(f: Frame): Child[] | null {
   if (f.format === "story") {
     return [
       h("div", { flexDirection: "column", gap: 26, width: f.inner }, [
-        heading(top.name, f.inner, 190, 120, f),
+        heading(top.name, f.inner, 160, 110, f),
         artistLede(38, f.inner),
       ]),
-      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 640, count: 1, palette: f.palette, rimText, hub })]),
-      rows.length > 0 ? runnerList(rows, 1, f.inner, 40, f.palette) : null,
+      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 480, count: 1, palette: f.palette, rimText, hub })]),
+      rows.length > 0 ? runnerList(rows, 1, f.inner, 36, f.palette) : null,
     ];
   }
   const side = f.inner - 460 - 52;
@@ -254,11 +271,11 @@ function workout(f: Frame): Child[] | null {
   if (f.format === "story") {
     return [
       h("div", { flexDirection: "column", gap: 30, width: f.inner }, [
-        heading(w.title, f.inner, 190, 120, f),
+        heading(w.title, f.inner, 150, 110, f),
         h("div", { width: f.inner }, [text(lede, "body-bold", 38, f.palette.ink, { whiteSpace: "normal", lineHeight: 1.3 })]),
       ]),
-      loadedBar(plays, f.inner, f.palette),
-      runnerList(rows, 0, f.inner, 40, f.palette),
+      h("div", { width: f.inner, justifyContent: "center" }, [loadedBar(plays, f.inner * 0.85, f.palette)]),
+      runnerList(rows, 0, f.inner, 34, f.palette),
     ];
   }
   const side = f.inner - 470 - 52;
@@ -272,4 +289,90 @@ function workout(f: Frame): Child[] | null {
       runnerList(rows.slice(0, 4), 0, side, 28, f.palette),
     ]),
   ];
+}
+
+/* ---------- PRs ---------- */
+
+/** The heading of the records card, in the first person. */
+const RECORDS_HEADING: Record<RecordKind, string> = { heaviest: "My heaviest lifts", volume: "My set volume PRs" };
+
+/** The gain of a PR: an up arrow and the gain in lb. */
+const gain = (r: PersonalRecord, size: number, color: string, font: "stamp" | "body-bold" = "stamp") =>
+  h("div", { alignItems: "center", gap: size * 0.25 }, [upArrow(size, color), text(formatLb(gainLb(r)).toUpperCase(), font, size, color)]);
+
+/** One PR: the lift as the heading, the record with the album art, the value with the gain, and the song. */
+function record(f: Frame): Child[] | null {
+  const r = f.data.records?.[0];
+  if (!r) return null;
+  const value = formatLb(recordLb(r));
+  const hub: Hub = f.data.songArt ? { kind: "art", src: f.data.songArt } : { kind: "empty" };
+  const rimText = `New ${RECORD_TITLE[r.kind]} · ${value} · `.toUpperCase();
+  // A volume PR shows its set, so that the value reads as the volume of one set.
+  const detail = [r.kind === "volume" ? `Set ${setText(r)}` : null, recordDate(r, f.data.timeZone)].filter(Boolean).join(" · ");
+  const stat = (width: number, big: number, small: number) =>
+    h("div", { flexDirection: "column", gap: small * 0.6, width }, [
+      h("div", { alignItems: "flex-end", gap: small }, [
+        text(value.toUpperCase(), "display", big, f.palette.ink, { lineHeight: 0.86 }),
+        h("div", { marginBottom: big * 0.08 }, [gain(r, small * 1.1, f.palette.ink)]),
+      ]),
+      text(detail, "body-bold", small * 0.9, f.palette.soft),
+    ]);
+  const song = (width: number, size: number) => text(clip(songText(r), "body-bold", size, width), "body-bold", size, f.palette.ink);
+  const lift = shortExercise(r.exercise);
+
+  if (f.format === "story") {
+    return [
+      heading(lift, f.inner, 170, 110, f),
+      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 500, count: 1, palette: f.palette, rimText, hub })]),
+      h("div", { flexDirection: "column", gap: 40, width: f.inner }, [stat(f.inner, 120, 40), song(f.inner, 40)]),
+    ];
+  }
+  const side = f.inner - 400 - 52;
+  return [
+    heading(lift, f.inner, 120, 80, f),
+    h("div", { width: f.inner, gap: 52, alignItems: "center" }, [
+      plateStack({ size: 400, count: 1, palette: f.palette, rimText, hub }),
+      h("div", { flexDirection: "column", gap: 32, width: side }, [stat(side, 96, 30), song(side, 30)]),
+    ]),
+  ];
+}
+
+/** The list of PRs. Each row has a rank plate, the lift and the song, and the value with the gain. */
+function recordRows(items: PersonalRecord[], width: number, size: number, f: Frame): Node {
+  const plate = size * 1.9;
+  const valueW = size * 4.6;
+  const textW = width - plate - valueW - size;
+  return h(
+    "div",
+    { flexDirection: "column", width, gap: size * 1.1 },
+    items.map((r, i) =>
+      h("div", { alignItems: "center", gap: size * 0.5 }, [
+        miniPlate(i, plate, f.palette),
+        h("div", { flexDirection: "column", width: textW, gap: size * 0.25 }, [
+          text(clip(shortExercise(r.exercise).toUpperCase(), "stamp", size, textW), "stamp", size, f.palette.ink),
+          text(clip(songText(r), "body-bold", size * 0.72, textW), "body-bold", size * 0.72, f.palette.ink),
+        ]),
+        h("div", { flexDirection: "column", width: valueW, alignItems: "flex-end", gap: size * 0.2 }, [
+          text(clip(formatLb(recordLb(r)).toUpperCase(), "display", size * 1.35, valueW), "display", size * 1.35, f.palette.ink, { lineHeight: 0.9 }),
+          gain(r, size * 0.62, f.palette.soft, "body-bold"),
+        ]),
+      ]),
+    ),
+  );
+}
+
+/** Up to 3 PRs of one kind, with their songs. The story adds a plate stack with the number of PRs. */
+function records(f: Frame): Child[] | null {
+  const items = f.data.records ?? [];
+  if (items.length === 0) return null;
+  const title = RECORDS_HEADING[f.data.recordKind];
+  if (f.format === "story") {
+    const hub: Hub = { kind: "count", value: String(items.length), label: items.length === 1 ? "PR" : "PRs" };
+    return [
+      heading(title, f.inner, 160, 110, f),
+      h("div", { justifyContent: "center", width: f.inner }, [plateStack({ size: 420, count: items.length, palette: f.palette, hub })]),
+      recordRows(items, f.inner, 42, f),
+    ];
+  }
+  return [heading(title, f.inner, 130, 90, f), recordRows(items, f.inner, 40, f)];
 }

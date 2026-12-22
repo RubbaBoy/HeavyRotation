@@ -28,7 +28,7 @@ The Worker uses these Cloudflare features:
 - Node `^22.23` or `>=24.22`. The `cf` CLI needs this version. `nvm use` reads the version from `.nvmrc`.
 - A Hevy OAuth app. Create it at https://developers.hevy.com/apps. You must have Hevy Pro to create it.
   - Scope: `read-workout`.
-  - Redirect URIs: `http://localhost:5173/api/hevy/callback` and `https://<your-domain>/api/hevy/callback`. Hevy requires an exact match.
+  - Redirect URIs: `http://localhost:5173/api/hevy/callback` and `https://heavyrotation.yarr.is/api/hevy/callback`. Hevy requires an exact match.
   - Before Hevy approves the app, the app works for 10 Hevy accounts only.
 - A Last.fm API key. Get it at https://www.last.fm/api/account/create.
 - The Workers Paid plan for the deployed Worker. The Workflow steps, the CPU limit, and the subrequest limit need it. Local development works without it.
@@ -47,6 +47,27 @@ The Worker uses these Cloudflare features:
    ```
 5. Open http://localhost:5173.
 
+#### Open the dev server from another device
+
+`tailscale serve` gives the dev server an https address on your tailnet. Other devices on the tailnet can then open it.
+
+1. Let your user change the Tailscale settings without root. Do this one time:
+   ```sh
+   sudo tailscale set --operator=$USER
+   ```
+2. Give the dev server an https address. The setting stays after a restart:
+   ```sh
+   tailscale serve --bg --https=443 http://127.0.0.1:5173
+   ```
+   The command shows the address, for example `https://<machine>.<tailnet>.ts.net`.
+3. In the Hevy OAuth app, add the redirect URI `https://<machine>.<tailnet>.ts.net/api/hevy/callback`.
+4. Start the dev server with `npm run dev`.
+5. On the other device, open `https://<machine>.<tailnet>.ts.net`.
+
+To remove the https address, run `tailscale serve --https=443 off`.
+
+The proxy sends the original protocol in the `X-Forwarded-Proto` header. In development only, the Worker uses this header for the redirect URI, the cookie names, and the same-origin check. A production build does not read the header.
+
 To generate the Worker types (`.cloudflare/types`) and do a type check, run `npm run check`.
 
 ### Deploy
@@ -60,6 +81,8 @@ To generate the Worker types (`.cloudflare/types`) and do a type check, run `npm
    ```sh
    npx cf deploy --secrets-file .prod.vars
    ```
+
+The Worker serves https://heavyrotation.yarr.is (`domains` in `cloudflare.config.ts`). The `yarr.is` zone must be in the same Cloudflare account. The first deploy makes the DNS record and the certificate.
 
 ### Hevy authentication
 
@@ -75,7 +98,7 @@ On https, the cookie names have the `__Host-` prefix. On http (local development
 
 ### Cache (D1)
 
-The `DB` binding is a D1 database. It caches workouts and scrobbles. It never holds credentials.
+The `DB` binding is a D1 database. It caches workouts with their exercises and sets, exercise bests, and scrobbles. It never holds credentials.
 
 - The Worker makes the tables when it first uses the database (`worker/db.ts`). You do not need to apply migrations.
 - For local development, the Cloudflare Vite plugin supplies a local database. No setup is necessary.
@@ -86,12 +109,13 @@ The `DB` binding is a D1 database. It caches workouts and scrobbles. It never ho
 The sync runs on the server as a Workflow (`SyncWorkflow`). The user can close the page during a sync. The sync continues.
 
 1. `POST /api/sync` starts a run. Each user has a maximum of one active run. The `sync_runs` table in D1 records each run.
-2. The run gets the workout events from Hevy, one page in each step. The first sync starts at 2026-01-01. Each subsequent sync starts at the end of the last complete sync.
-3. The run gets the number of 2026 scrobbles, and samples the 3 most recent workouts.
-4. If the sample has no music, the run waits up to 1 hour for the decision of the user (`POST /api/sync/continue`).
-5. The run gets the scrobbles of the workouts in rounds. It puts workouts that are near in time into one Last.fm request (`worker/scrobble-plan.ts`). It stores only the scrobbles in workout windows.
-6. After each round, the run uses the scrobble density that it saw to plan smaller ranges where necessary.
-7. The run does two phases at the same time, because they use different rate gates:
+2. The run gets the workout events from Hevy, one page in each step. It stores the exercises and sets of each workout. The first sync starts at 2026-01-01. Each subsequent sync starts at the end of the last complete sync. If a cached workout has no exercises, the sync starts at 2026-01-01 again.
+3. The run finds the 5 exercises with the most working sets in the year. For each exercise without saved bests, it gets the Hevy exercise history before 2026, one exercise in each step. It saves the heaviest weight and the highest set volume (`exercise_bests`).
+4. The run gets the number of 2026 scrobbles, and samples the 3 most recent workouts.
+5. If the sample has no music, the run waits up to 1 hour for the decision of the user (`POST /api/sync/continue`).
+6. The run gets the scrobbles of the workouts in rounds. It puts workouts that are near in time into one Last.fm request (`worker/scrobble-plan.ts`). It stores only the scrobbles in workout windows.
+7. After each round, the run uses the scrobble density that it saw to plan smaller ranges where necessary.
+8. The run does two phases at the same time, because they use different rate gates:
    - The genres phase gets the Last.fm top tags of each artist in the scrobbles that has no tags (see [Genres](#genres)).
    - The art phase gets the Deezer album art for the scrobbles that have no Last.fm album art (see [Album art](#album-art)).
 
@@ -151,14 +175,27 @@ Last.fm has no album art for some scrobbles. For these scrobbles, the Worker use
 - A workout type is all workouts with the same title. The comparison ignores case and spaces at the start and the end.
 - The list of workout types (`by-workout.ts`) shows the type with the most workouts first.
 - The genre trend (`trends.ts`) counts the plays of each genre in each week or month. Weeks start on Monday. All buckets use UTC.
+- The PRs (`records.ts`) also use the cached exercises and the bests before the year (`readExerciseData`). The rules are:
+  - Only the 5 exercises with the most working sets in the year can have PRs. Warm-up sets do not count.
+  - A heaviest PR is a working set with more weight than all earlier sets of the exercise. A set volume PR is a working set with more weight × reps than all earlier sets.
+  - The first bar to beat is the best set before the year. An exercise with no sets before the year starts with its first set of the year.
+  - A PR counts only if its workout has music. Each list has the largest gain of each exercise, the largest gain first, and a maximum of 3 PRs.
+  - The song of a PR is the artist with the most plays in the workout, and the song of that artist with the most plays.
+  - Hevy does not record the time of each set. Thus, a tie goes to the song that was playing at the estimated time of the exercise. A tie occurs, for example, when each artist plays one time.
+  - The estimated time is the middle of the sets of the exercise. Each set of the workout gets the same part of the workout window (`exerciseTime`).
+  - If the play of the song has no album art, the PR uses the album art of another play of the same song.
 
 ### Share images
 
 The Worker renders the share images (`worker/share/`). Satori lays out each template as SVG, and resvg changes the SVG to a PNG. Both run as WebAssembly in the Worker (`@cf-wasm/satori` and `@cf-wasm/resvg`).
 
-- There are five cards: `year`, `genres`, `song`, `artist`, and `workout`. Each card has a `story` layout (1080×1920) and a `square` layout (1080×1080).
+- There are seven cards: `year`, `genres`, `song`, `artist`, `workout`, `record`, and `records`. Each card has a `story` layout (1080×1920) and a `square` layout (1080×1080).
+- The `record` card shows one PR: the lift, the album art of its song, the value with the gain, and the song. A set volume PR also shows its set, for example "Set 130 lb × 12". The `records` card shows the list of PRs of one kind. The images show the weights in lb.
+- The dates on the PR cards use the time zone of the browser (the `tz` query).
+- Each image shows "HEAVY ROTATION {year}" and the Hevy username at the top, and the address of the app (`SITE_HOST` in `worker/share/options.ts`) at the bottom.
+- Instagram and TikTok draw their controls over the top and the bottom of a story. Thus, the story layout keeps its content 260px away from those edges.
 - The palettes are in `worker/share/palettes.ts`. Each palette sets the ground, the text, and the five plate colors. The app shows the same list as swatches.
-- The song card gets the album art of the top song (from Last.fm or Deezer) and puts it in the hub. If the art does not load in 4 seconds, the hub shows the play count.
+- The song card and the record card get the album art of the song (from Last.fm or Deezer) and put it in the hub. If the art does not load in 4 seconds, the hub shows the play count.
 - Satori cannot use variable fonts. Thus, `worker/share/fonts/` holds static Archivo fonts as `.bin` files, which the Worker bundles as binary data.
 - Satori does not put text on a curve or make text smaller to fit. Thus, `worker/share/metrics.ts` holds the width of each character. The templates use it to fit the headings and to put each rim letter on the circle.
 
@@ -221,8 +258,9 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 | `GET /api/workouts` | Returns the cached workouts of the user, with the tracks of each workout. |
 | `GET /api/stats` | Returns the totals and the top 5 genres, artists, and songs of the cached workouts (`StatsResponse`). |
 | `GET /api/stats/workouts` | Returns the top 5 artists of each workout type, with the most frequent type first (`WorkoutArtistsResponse`). |
+| `GET /api/stats/prs` | Returns up to 3 heaviest PRs and up to 3 volume PRs, with the song of each PR (`PersonalRecordsResponse`). Weights are in kg. |
 | `GET /api/trends/genres` | Query `bucket` (`week` or `month`, default `month`), `top` (1 to 10, default 5), and `genres` (1 to 10 names, separated by commas). Returns the plays of each genre in each bucket (`GenreTrendResponse`). |
-| `GET /api/share/:card` | `card` is `year`, `genres`, `song`, `artist`, or `workout`. Query `format` (`story` or `square`, default `story`), `palette` (a palette ID, default `concrete`), and for `workout` the `workout` index in `/api/stats/workouts` (default 0). Returns a PNG. Returns 404 if the card has no data. |
+| `GET /api/share/:card` | `card` is `year`, `genres`, `song`, `artist`, `workout`, `record`, or `records`. Query `format` (`story` or `square`, default `story`), `palette` (a palette ID, default `concrete`), and for `workout` the `workout` index in `/api/stats/workouts` (default 0). For `record` and `records`: `kind` (`heaviest` or `volume`, default `heaviest`) and `tz` (an IANA time zone, default `UTC`). For `record`: `pr`, the index in the list (0 to 2, default 0). Returns a PNG. Returns 404 if the card has no data. |
 
 Each error response has the body `{ error: { code, message } }`. The shared types are in `worker/types.ts`. The browser client is in `src/api.ts`.
 

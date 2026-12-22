@@ -7,6 +7,10 @@ export default defineConfig({
     name: "heavy-rotation",
     compatibilityDate: "2026-12-17",
     entrypoint,
+    // The production address. SITE_HOST in worker/share/options.ts must be the same, because the share images show it.
+    // The Hevy OAuth app must list its callback URL. The yarr.is zone must be in the same Cloudflare account.
+    // With a custom domain, the workers.dev URL is off.
+    domains: ["heavyrotation.yarr.is"],
     // Run the Worker near the APIs that it calls (Hevy, Last.fm, D1), not near the user.
     placement: { mode: "smart" },
     // Caps for each invocation. Real use is much lower: one sync step parses a maximum of 1,000 tracks.

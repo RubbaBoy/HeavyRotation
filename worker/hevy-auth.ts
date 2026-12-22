@@ -1,5 +1,6 @@
 import { ApiError, requireEnv } from "./errors";
 import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
+import { publicUrl } from "./public-url";
 import { refreshTokens, type HevyTokenResponse } from "./hevy";
 import { randomToken, seal, unseal } from "./session";
 
@@ -32,7 +33,7 @@ export interface HevySession {
 
 /** The OAuth redirect URI. It must be the same as a redirect URI of the Hevy OAuth app. */
 export function redirectUri(c: Ctx): string {
-  return `${new URL(c.req.url).origin}/api/hevy/callback`;
+  return `${publicUrl(c).origin}/api/hevy/callback`;
 }
 
 export function issueState(c: Ctx): string {

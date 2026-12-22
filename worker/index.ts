@@ -4,19 +4,21 @@ import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { computeStats } from "./analytics";
 import { computeWorkoutArtists } from "./analytics/by-workout";
+import { computeRecords } from "./analytics/records";
 import { computeGenreTrend } from "./analytics/trends";
 import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError, rateLimited, requireEnv } from "./errors";
 import { buildAuthorizeUrl, exchangeCode } from "./hevy";
 import { consumeState, endSession, issueState, readSession, redirectUri, startSession, type HevySession } from "./hevy-auth";
+import { publicUrl } from "./public-url";
 import { getLastfmUser } from "./lastfm";
 import { asRetryable, clientIp, take } from "./limits";
 import { seal } from "./session";
 import { findPalette } from "./share/palettes";
 import { fetchArt, renderCard } from "./share/render";
 import { SHARE_CARDS, SHARE_FORMATS, type ShareCard, type ShareFormat } from "./share/options";
-import { deleteUserData, readWorkouts } from "./sync";
+import { deleteUserData, readExerciseData, readWorkouts } from "./sync";
 import { initialSnapshot, reduceSyncEvent, sameSnapshot, TERMINAL_STATUSES, type SyncEvent } from "./sync-events";
 import { deleteRun, finishRun, insertRun, latestRun, queuePosition, runIds } from "./sync-runs";
 import { syncTokenPurpose, type SyncParams, type SyncToken } from "./sync-workflow";
@@ -26,6 +28,8 @@ import {
   type HevyMeResponse,
   type LastfmMeResponse,
   type GenreTrendResponse,
+  type PersonalRecordsResponse,
+  type RecordKind,
   type StatsResponse,
   type SyncRun,
   type SyncRunResponse,
@@ -63,7 +67,7 @@ app.use(async (c, next) => {
   if (c.req.method !== "GET" && c.req.method !== "HEAD") {
     const origin = c.req.header("origin");
     const sameOrigin = origin
-      ? origin === new URL(c.req.url).origin
+      ? origin === publicUrl(c).origin
       : c.req.header("sec-fetch-site") === "same-origin";
     if (!sameOrigin) throw new ApiError("forbidden", 403, "Cross-origin requests are not accepted.");
   }
@@ -403,6 +407,17 @@ app.get("/stats/workouts", async (c) => {
   return c.json<WorkoutArtistsResponse>({ workouts: computeWorkoutArtists(workouts) });
 });
 
+/** Calculates the PRs of a Hevy user from the cached data. */
+async function readRecords(db: D1Database, hevyUserId: string, lastfm: string | null): Promise<PersonalRecordsResponse> {
+  const [{ workouts }, { exercises, bests }] = await Promise.all([readWorkouts(db, hevyUserId, lastfm), readExerciseData(db, hevyUserId)]);
+  return computeRecords(workouts, exercises, bests);
+}
+
+app.get("/stats/prs", async (c) => {
+  const user = await requireLimitedHevyUser(c);
+  return c.json<PersonalRecordsResponse>(await readRecords(c.env.DB, user.userId, lastfmName(c)));
+});
+
 /** The maximum number of genres in a trend series. */
 const MAX_TREND_GENRES = 10;
 
@@ -432,16 +447,40 @@ app.get("/trends/genres", async (c) => {
 
 /* ---------- Share images ---------- */
 
+/** Returns true if the runtime knows the IANA time zone. */
+function validTimeZone(tz: string): boolean {
+  if (tz.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The year of the Wrapped. The share images show it. */
 const WRAPPED_YEAR = new Date(YEAR_START * 1000).getUTCFullYear();
 
 /**
  * A PNG of one deck card, to share.
- * Query: `format` (story or square), `palette` (an ID from worker/share/palettes.ts), and for the workout card `workout` (the index in `/api/stats/workouts`).
+ * Query:
+ * - `format`: story or square.
+ * - `palette`: an ID from worker/share/palettes.ts.
+ * - `workout`: for the workout card, the index in `/api/stats/workouts`.
+ * - `kind`: for the record and records cards, heaviest or volume.
+ * - `pr`: for the record card, the index in the list of `kind` in `/api/stats/prs`.
+ * - `tz`: an IANA time zone for the dates on the image, for example "America/New_York". The default is UTC.
  */
 app.get("/share/:card", async (c) => {
   const card = c.req.param("card");
-  const { format = "story", palette: paletteId = "concrete", workout: workoutIndex = "0" } = c.req.query();
+  const {
+    format = "story",
+    palette: paletteId = "concrete",
+    workout: workoutIndex = "0",
+    kind = "heaviest",
+    pr: prIndex = "0",
+    tz = "UTC",
+  } = c.req.query();
   if (!SHARE_CARDS.includes(card as ShareCard)) {
     throw new ApiError("invalid_request", 400, `card must be one of ${SHARE_CARDS.join(", ")}.`);
   }
@@ -454,17 +493,27 @@ app.get("/share/:card", async (c) => {
   if (!Number.isInteger(index) || index < 0 || index > 100) {
     throw new ApiError("invalid_request", 400, "workout must be a whole number from 0 to 100.");
   }
+  if (kind !== "heaviest" && kind !== "volume") throw new ApiError("invalid_request", 400, "kind must be heaviest or volume.");
+  const pr = Number(prIndex);
+  if (!Number.isInteger(pr) || pr < 0 || pr > 2) throw new ApiError("invalid_request", 400, "pr must be a whole number from 0 to 2.");
+  if (!validTimeZone(tz)) throw new ApiError("invalid_request", 400, "tz must be an IANA time zone.");
 
   const user = await requireLimitedHevyUser(c);
   const lastfm = lastfmName(c);
   const { workouts } = await readWorkouts(c.env.DB, user.userId, lastfm);
   const stats = computeStats(workouts);
+  const isRecord = card === "record" || card === "records";
+  const records = isRecord ? (await readRecords(c.env.DB, user.userId, lastfm))[kind as RecordKind] : null;
+  const record = card === "record" ? (records?.[pr] ?? null) : null;
   const png = await renderCard(card as ShareCard, format as ShareFormat, palette, {
     year: WRAPPED_YEAR,
     user: user.username,
     stats,
     workout: card === "workout" ? (computeWorkoutArtists(workouts)[index] ?? null) : null,
-    songArt: card === "song" ? await fetchArt(stats.topSongs[0]?.imageUrl ?? null) : null,
+    songArt: card === "song" ? await fetchArt(stats.topSongs[0]?.imageUrl ?? null) : record ? await fetchArt(record.imageUrl) : null,
+    records: card === "records" ? records : record ? [record] : null,
+    recordKind: kind as RecordKind,
+    timeZone: tz,
   });
   if (!png) throw new ApiError("not_found", 404, "This card has no data to share.");
   return c.body(png.slice().buffer, 200, {

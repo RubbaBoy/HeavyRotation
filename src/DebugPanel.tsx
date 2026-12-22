@@ -1,7 +1,28 @@
 // A debug view of the cached data: the tracks of each workout, and the top lists. A button in the corner opens it.
+// The button shows in development. In production, type `heavyRotation.debug(true)` in the browser console and reload.
 import { useEffect, useRef, useState } from "react";
 import { getStats, getWorkouts, type RankedItem, type StatsResponse, type WorkoutWithTracks } from "./api";
 import "./debug.css";
+
+const DEBUG_KEY = "heavyRotation.debug";
+
+function debugEnabled(): boolean {
+  if (import.meta.env.DEV) return true;
+  try {
+    return localStorage.getItem(DEBUG_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+window.heavyRotation = {
+  ...window.heavyRotation,
+  debug(enabled: boolean) {
+    if (enabled) localStorage.setItem(DEBUG_KEY, "on");
+    else localStorage.removeItem(DEBUG_KEY);
+    return enabled ? "Reload the page to show the Data button." : "Reload the page to remove the Data button.";
+  },
+};
 
 type Data = { state: "loading" } | { state: "ok"; workouts: WorkoutWithTracks[]; stats: StatsResponse } | { state: "error"; message: string };
 
@@ -82,6 +103,10 @@ function Workouts({ workouts }: { workouts: WorkoutWithTracks[] }) {
 }
 
 export default function DebugPanel() {
+  return debugEnabled() ? <DebugButton /> : null;
+}
+
+function DebugButton() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<Data>({ state: "loading" });

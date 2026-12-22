@@ -264,3 +264,49 @@ export interface GenreTrendResponse {
   genres: string[];
   points: GenreTrendPoint[];
 }
+
+/** The two kinds of PR. "heaviest": the heaviest working set. "volume": the highest weight × reps of one working set. */
+export type RecordKind = "heaviest" | "volume";
+
+/**
+ * One PR: a working set that beat the best set of the exercise before it. Warm-up sets do not count.
+ * The weights are in kg. The app shows them in lb.
+ */
+export interface PersonalRecord {
+  kind: RecordKind;
+  /** The Hevy exercise name, for example "Bench Press (Barbell)". */
+  exercise: string;
+  /** The title of the workout of the PR. */
+  workoutTitle: string;
+  /** The start time of the workout of the PR, in Unix seconds. */
+  workoutStart: number;
+  /** The weight of the PR set, in kg. */
+  weightKg: number;
+  /** The reps of the PR set, or null if Hevy has no value. */
+  reps: number | null;
+  /** The PR value: kg for "heaviest", kg × reps for "volume". */
+  value: number;
+  /** The best value before the PR, in the same unit as `value`. */
+  previous: number;
+  /** The gain over `previous`, as a fraction. For example, 0.1 is 10% more. */
+  gain: number;
+  /** The artist with the most plays in the workout of the PR. */
+  artist: string;
+  /** The plays of `artist` in the workout. */
+  artistPlays: number;
+  /** The plays of all songs in the workout. */
+  workoutPlays: number;
+  /** The song of `artist` with the most plays in the workout. */
+  track: string;
+  /** The URL of the album art of `track`, or null. */
+  imageUrl: string | null;
+}
+
+/**
+ * The response of `GET /api/stats/prs`. Each list has a maximum of 3 PRs, the largest gain first, and one PR for each exercise.
+ * Only the top exercises can have PRs, and only workouts with music count (see worker/analytics/records.ts).
+ */
+export interface PersonalRecordsResponse {
+  heaviest: PersonalRecord[];
+  volume: PersonalRecord[];
+}

@@ -1,30 +1,30 @@
 // The share screen: the user picks a card, a palette, and a size, then shares or saves the image that the Worker renders.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getShareImage, type ShareCard, type ShareFormat, type StatsResponse, type WorkoutArtists } from "../api";
+import {
+  getShareImage,
+  type PersonalRecordsResponse,
+  type ShareFormat,
+  type StatsResponse,
+  type WorkoutArtists,
+} from "../api";
 import PlateStack from "../components/PlateStack";
+import SharePicker, { type Choice } from "./SharePicker";
 import { DEFAULT_PALETTE, findPalette, SHARE_PALETTES, type SharePalette } from "../../worker/share/palettes";
+import { formatLb, recordLb, RECORD_TITLE, shortExercise } from "../../worker/share/record-format";
 
 interface ShareSheetProps {
   stats: StatsResponse;
   workoutArtists: WorkoutArtists[] | null;
+  records: PersonalRecordsResponse | null;
   year: number;
   onClose: () => void;
-}
-
-interface Choice {
-  key: string;
-  card: ShareCard;
-  label: string;
-  /** The description of the image, for its alt text and the file name. */
-  describe: string;
-  workout?: number;
 }
 
 /** The number of workout types that the user can share. */
 const SHARE_WORKOUTS = 3;
 const PALETTE_KEY = "heavyRotation.palette";
 
-function choicesFor(stats: StatsResponse, workouts: WorkoutArtists[] | null, year: number): Choice[] {
+function choicesFor(stats: StatsResponse, workouts: WorkoutArtists[] | null, records: PersonalRecordsResponse | null, year: number): Choice[] {
   const list: Choice[] = [{ key: "year", card: "year", label: "My year", describe: `My ${year} of gym music` }];
   const genre = stats.topGenres[0];
   if (genre) list.push({ key: "genres", card: "genres", label: "Genres", describe: `My top gym genres, led by ${genre.name}` });
@@ -37,6 +37,26 @@ function choicesFor(stats: StatsResponse, workouts: WorkoutArtists[] | null, yea
       list.push({ key: `workout-${i}`, card: "workout", label: w.title, describe: `My top artists for ${w.title}`, workout: i });
     }
   });
+  for (const kind of ["heaviest", "volume"] as const) {
+    const items = records?.[kind] ?? [];
+    if (items.length === 0) continue;
+    const title = RECORD_TITLE[kind];
+    list.push({ key: `records-${kind}`, card: "records", label: `${title} PRs`, describe: `My ${title.toLowerCase()} PRs of ${year}`, kind });
+    items.forEach((r, i) => {
+      const value = formatLb(recordLb(r));
+      list.push({
+        key: `record-${kind}-${i}`,
+        card: "record",
+       
+        label: `${value} ${shortExercise(r.exercise)}`,
+        value,
+        lift: shortExercise(r.exercise),
+        describe: `My ${kind === "heaviest" ? "heaviest" : "highest set volume"} ${r.exercise} PR, ${value}`,
+        kind,
+        pr: i,
+      });
+    });
+  }
   return list;
 }
 
@@ -53,9 +73,9 @@ type Result = { key: string; blob: Blob; url: string } | { key: string; error: s
 const fileName = (choice: Choice, format: ShareFormat) =>
   `heavy-rotation-${choice.key}-${format}.png`.toLowerCase().replace(/[^a-z0-9.-]+/g, "-");
 
-export default function ShareSheet({ stats, workoutArtists, year, onClose }: ShareSheetProps) {
+export default function ShareSheet({ stats, workoutArtists, records, year, onClose }: ShareSheetProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const choices = useMemo(() => choicesFor(stats, workoutArtists, year), [stats, workoutArtists, year]);
+  const choices = useMemo(() => choicesFor(stats, workoutArtists, records, year), [stats, workoutArtists, records, year]);
   const [choiceKey, setChoiceKey] = useState(choices[0].key);
   const [palette, setPalette] = useState(savedPalette);
   const [format, setFormat] = useState<ShareFormat>("story");
@@ -73,7 +93,7 @@ export default function ShareSheet({ stats, workoutArtists, year, onClose }: Sha
 
   useEffect(() => {
     const controller = new AbortController();
-    getShareImage({ card: choice.card, format, palette: palette.id, workout: choice.workout }, controller.signal).then(
+    getShareImage({ card: choice.card, format, palette: palette.id, workout: choice.workout, kind: choice.kind, pr: choice.pr }, controller.signal).then(
       (blob) => setResult({ key, blob, url: URL.createObjectURL(blob) }),
       (err: unknown) => {
         if (controller.signal.aborted) return;
@@ -81,7 +101,7 @@ export default function ShareSheet({ stats, workoutArtists, year, onClose }: Sha
       },
     );
     return () => controller.abort();
-  }, [choice.card, choice.workout, format, palette.id, key]);
+  }, [choice.card, choice.workout, choice.kind, choice.pr, format, palette.id, key]);
 
   // Free the previous image when a new one arrives.
   useEffect(() => {
@@ -151,17 +171,7 @@ export default function ShareSheet({ stats, workoutArtists, year, onClose }: Sha
         </div>
 
         <div className="share-controls">
-          <fieldset className="share-field">
-            <legend className="field-label">Card</legend>
-            <div className="share-chips">
-              {choices.map((c) => (
-                <label key={c.key} className="share-chip">
-                  <input type="radio" name="share-card" checked={c.key === choice.key} onChange={() => setChoiceKey(c.key)} />
-                  <span>{c.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <SharePicker choices={choices} value={choice} onChange={setChoiceKey} />
 
           <fieldset className="share-field">
             <legend className="field-label">Colors</legend>
@@ -200,15 +210,17 @@ export default function ShareSheet({ stats, workoutArtists, year, onClose }: Sha
           </fieldset>
 
           <div className="share-actions">
-            <button type="button" className="bar-button" onClick={share} disabled={!ready}>
-              Share image
-            </button>
-            <button type="button" className="text-button" onClick={save} disabled={!ready}>
-              Save image
-            </button>
-            <p className="share-note" role="status">
-              {note}
-            </p>
+            <div className="share-actions__bar">
+              <button type="button" className="bar-button" onClick={share} disabled={!ready}>
+                Share image
+              </button>
+              <button type="button" className="text-button" onClick={save} disabled={!ready}>
+                Save image
+              </button>
+              <p className="share-note" role="status">
+                {note}
+              </p>
+            </div>
           </div>
         </div>
       </div>

@@ -6,7 +6,8 @@ const KEY = "heavyRotation.tap";
 
 declare global {
   interface Window {
-    heavyRotation?: { tap: (enabled: boolean) => string };
+    /** The browser console switches. Each switch takes true or false and returns a confirmation. */
+    heavyRotation?: Record<string, (enabled: boolean) => string>;
   }
 }
 

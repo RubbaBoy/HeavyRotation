@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { CookieOptions } from "hono/utils/cookie";
+import { publicUrl } from "./public-url";
 
 /**
  * Cookie names and options for all API cookies.
@@ -12,7 +13,7 @@ import type { CookieOptions } from "hono/utils/cookie";
 export type Ctx = Context<{ Bindings: Env }>;
 
 function isHttps(c: Ctx): boolean {
-  return new URL(c.req.url).protocol === "https:";
+  return publicUrl(c).protocol === "https:";
 }
 
 export function cookieName(c: Ctx, base: string): string {

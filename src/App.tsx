@@ -8,6 +8,7 @@ import {
   getHevyMe,
   getLastfmMe,
   getGenreTrend,
+  getPersonalRecords,
   getStats,
   getSync,
   getWorkoutArtists,
@@ -17,6 +18,7 @@ import {
   TERMINAL_SYNC_STATUSES,
   watchSync,
   type GenreTrendResponse,
+  type PersonalRecordsResponse,
   type StatsResponse,
   type SyncSnapshot,
   type WaitInfo,
@@ -25,8 +27,9 @@ import {
 import DebugPanel from "./DebugPanel";
 import Deck from "./screens/Deck";
 import Home, { type SetupStep } from "./screens/Home";
+import PlateStack from "./components/PlateStack";
 import { YEAR } from "./plates";
-import { previewCard, previewMode, SAMPLE_SNAPSHOT, SAMPLE_STATS, SAMPLE_TREND, SAMPLE_WORKOUT_ARTISTS } from "./preview";
+import { previewCard, previewMode, SAMPLE_RECORDS, SAMPLE_SNAPSHOT, SAMPLE_STATS, SAMPLE_TREND, SAMPLE_WORKOUT_ARTISTS } from "./preview";
 import Syncing from "./screens/Syncing";
 import { initialHevyError, SYNC_ERROR_TEXT } from "./sync-text";
 
@@ -34,7 +37,13 @@ type Screen =
   | { name: "loading" }
   | { name: "setup"; step: SetupStep }
   | { name: "syncing"; snapshot: SyncSnapshot | null }
-  | { name: "deck"; stats: StatsResponse; workoutArtists: WorkoutArtists[] | null; trend: GenreTrendResponse | null };
+  | {
+      name: "deck";
+      stats: StatsResponse;
+      workoutArtists: WorkoutArtists[] | null;
+      trend: GenreTrendResponse | null;
+      records: PersonalRecordsResponse | null;
+    };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : "Something went wrong.");
 const isNotConnected = (err: unknown) => err instanceof ApiRequestError && err.code === "not_connected";
@@ -51,7 +60,7 @@ function endText(s: SyncSnapshot): string | null {
 const PREVIEW = previewMode();
 const initialScreen: Screen =
   PREVIEW === "deck"
-    ? { name: "deck", stats: SAMPLE_STATS, workoutArtists: SAMPLE_WORKOUT_ARTISTS, trend: SAMPLE_TREND }
+    ? { name: "deck", stats: SAMPLE_STATS, workoutArtists: SAMPLE_WORKOUT_ARTISTS, trend: SAMPLE_TREND, records: SAMPLE_RECORDS }
     : PREVIEW === "sync"
       ? { name: "syncing", snapshot: SAMPLE_SNAPSHOT }
       : { name: "loading" };
@@ -68,13 +77,14 @@ export default function App() {
   /** Shows the deck from the cached stats. On an error, shows the build step. */
   const showResult = useCallback(async () => {
     try {
-      // The deck needs the stats. The workout cards and the trend card are optional: a failure only removes them.
-      const [stats, workoutArtists, trend] = await Promise.all([
+      // The deck needs the stats. The workout cards, the trend card, and the PR cards are optional: a failure only removes them.
+      const [stats, workoutArtists, trend, records] = await Promise.all([
         getStats(),
         getWorkoutArtists().then((r) => r.workouts, () => null),
         getGenreTrend({ bucket: "month", top: 5 }).catch(() => null),
+        getPersonalRecords().catch(() => null),
       ]);
-      setScreen({ name: "deck", stats, workoutArtists, trend });
+      setScreen({ name: "deck", stats, workoutArtists, trend, records });
     } catch (err) {
       setError(message(err));
       setScreen({ name: "setup", step: "build" });
@@ -198,6 +208,7 @@ export default function App() {
     <>
       {screen.name === "loading" && (
         <main className="screen screen--loading" aria-busy="true">
+          <PlateStack count={5} motion="loop" className="loading__stack" />
           <span className="visually-hidden">Loading</span>
         </main>
       )}
@@ -217,7 +228,7 @@ export default function App() {
       {screen.name === "syncing" && (
         <Syncing snapshot={screen.snapshot} onCancel={() => void cancelSync().catch(() => {})} onAnswerFit={answerFit} />
       )}
-      {screen.name === "deck" && <Deck stats={screen.stats} workoutArtists={screen.workoutArtists} trend={screen.trend} year={YEAR} initialCard={PREVIEW ? previewCard() : 0} onSyncAgain={build} onDisconnect={disconnect} />}
+      {screen.name === "deck" && <Deck stats={screen.stats} workoutArtists={screen.workoutArtists} trend={screen.trend} records={screen.records} year={YEAR} initialCard={PREVIEW ? previewCard() : 0} onSyncAgain={build} onDisconnect={disconnect} />}
       {screen.name !== "syncing" && <DebugPanel />}
     </>
   );

@@ -21,24 +21,32 @@ colors:
   on-green: "#ffffff"
   on-white: "#141414"
   alert: "#a8122a"
+  ink-hover: "#262523"
+  steel-hover: "#ffffff"
+  ink-disabled: "#b9b6b0"
+  placeholder: "#6a6762"
+  rail: "#8f8c86"
+  ink-wash: "rgb(20 20 20 / 0.08)"
+  ink-rule: "rgb(20 20 20 / 0.12)"
+  scrim: "rgb(20 20 20 / 0.55)"
 typography:
   display:
     fontFamily: "Archivo, system-ui, sans-serif"
-    fontSize: "clamp(3.25rem, 16vw, 4.25rem)"
+    fontSize: "min(clamp(3.25rem, 16vw, 4.25rem), 8.5dvh)"
     fontWeight: 900
     lineHeight: 0.86
     letterSpacing: "-0.005em"
     fontVariation: "'wdth' 62"
   display-name:
     fontFamily: "Archivo, system-ui, sans-serif"
-    fontSize: "clamp(2.75rem, 14vw, 4rem)"
+    fontSize: "min(clamp(2.75rem, 14vw, 4rem), 7.5dvh)"
     fontWeight: 900
     lineHeight: 0.86
     letterSpacing: "-0.005em"
     fontVariation: "'wdth' 62"
   display-small:
     fontFamily: "Archivo, system-ui, sans-serif"
-    fontSize: "clamp(2.5rem, 12vw, 3.25rem)"
+    fontSize: "min(clamp(2.5rem, 12vw, 3.25rem), 6.5dvh)"
     fontWeight: 900
     lineHeight: 0.86
     letterSpacing: "-0.005em"
@@ -178,14 +186,17 @@ The palette is pale concrete and black rubber, with five saturated plate colors 
 - **Plate White** (#ececea): The rank 5 plate (5 kg).
 
 ### Neutral
-- **Chalked Concrete** (#d8d5cf): The page ground and the ground of the genre card and the empty card.
+- **Chalked Concrete** (#d8d5cf): The page ground and the ground of the genre card, the set volume PR card, and the empty card.
 - **Deep Concrete** (#c9c5bd): The empty track of the sync meter.
-- **Black Rubber** (#141414): All primary text, the bar button, the spindle, the meter fill, and the ground of the cover card.
+- **Black Rubber** (#141414): All primary text, the bar button, the spindle, the meter fill, and the ground of the cover card, the heaviest PR card, and the workout cards.
 - **Worn Rubber** (#3d3b38): Fine print, wait messages, legend weights, and steps that are not current.
 - **Brushed Steel** (#ececea): Text on black, input fields, the light bar button, and the ground of the end card.
 - **Hub Steel** (#bfc3c6): The steel hub at the center of every plate stack.
 - **Plate Edge** (rgb(0 0 0 / 0.28)) and **Groove** (rgb(0 0 0 / 0.14)): The outer stroke of each plate and its inner rim groove.
 - **Alert Red** (#a8122a): Error messages only.
+- **Control states**: Ink Hover (#262523) is the bar button hover. Steel Hover (#ffffff) is the light bar button hover. Ink Disabled (#b9b6b0) is the text of a disabled bar button. Placeholder (#6a6762) is the placeholder text in a field.
+- **Rail** (#8f8c86): The bar and the edges of the future plates in the deck progress.
+- **Ink washes**: Ink Wash (rgb(20 20 20 / 0.08)) marks the selected month row. Ink Rule (rgb(20 20 20 / 0.12)) is the line above the share actions. Scrim (rgb(20 20 20 / 0.55)) is the backdrop of the share screen.
 
 Text on each plate uses its paired ink token: white on red, blue, and green, and black on yellow and white.
 
@@ -200,7 +211,7 @@ Text on each plate uses its paired ink token: white on red, blue, and green, and
 **Display, Label, and Body Font:** Archivo (self-hosted variable font, `font-stretch` 62% to 125%), with the fallback `system-ui, sans-serif`. One family carries all text. The width axis makes the roles different.
 
 ### Hierarchy
-- **Display** (900, 62% width, clamp(3.25rem, 16vw, 4.25rem), line height 0.86, uppercase, balanced): Screen titles and card headlines. The **Display Name** variant (clamp(2.75rem, 14vw, 4rem)) holds artist and song names and breaks long words. The **Display Small** variant (clamp(2.5rem, 12vw, 3.25rem)) is the sync screen title.
+- **Display** (900, 62% width, min(clamp(3.25rem, 16vw, 4.25rem), 8.5dvh), line height 0.86, uppercase, balanced): Screen titles and card headlines. The **Display Name** variant (min(clamp(2.75rem, 14vw, 4rem), 7.5dvh)) holds artist and song names and breaks long words. The **Display Small** variant (min(clamp(2.5rem, 12vw, 3.25rem), 6.5dvh)) is the sync screen title. The dvh term makes display text smaller on a short phone.
 - **Stat** (900, 62% width, 1.5rem, line height 1, uppercase): The values in the end card summary and the large count in a plate hub.
 - **Title** (900, 75% width, 1.5rem, line height 1, uppercase): Bar button text. The compact bar button uses 1.25rem.
 - **Headline** (800, 75% width, 1.375rem, line height 1.15): The current status line on the sync screen.
@@ -232,7 +243,7 @@ The spacing steps are 0.5rem, 0.75rem, 1rem, and 1.25rem, with 0.3rem to 0.45rem
 Objects sit on the concrete like rubber and steel on a gym floor. Shadows are soft, downward, short, and neutral black. Flat surfaces with tonal layers do the rest.
 
 **Shadow Vocabulary:**
-- **Plate stack** (`filter: drop-shadow(0 10px 12px rgb(0 0 0 / 0.22))`): Lifts the whole stack from the ground.
+- **Plate stack** (`box-shadow: 0 10px 12px rgb(0 0 0 / 0.22)` on a circle under the disc): Lifts the whole stack from the ground. The circle does not turn, so the shadow falls down while the disc spins.
 - **Story card** (`0 18px 30px -18px rgb(0 0 0 / 0.55), 0 2px 4px rgb(0 0 0 / 0.12)`): Lifts each card off the deck.
 - **Bar button** (`0 6px 14px -6px rgb(0 0 0 / 0.45)`): Lifts the main action.
 - **Mini plate** (`inset 0 0 0 1.5px rgb(0 0 0 / 0.28)`): A small rank plate with an inner edge and a groove ring at 22%. It has no lift.
@@ -259,8 +270,13 @@ Rectangles have small radii. A tag has 3px, controls and fields have 6px, and th
 - **Motion:** `drop` scales the stack from 1.12 to 1 and fades it in over 900ms, while the plates turn from -200 degrees to 0 over 1400ms. `loop` turns the stack once every 2.4s for wait states. `none` is still.
 - **Accessibility:** With a `label`, the stack is an image with that name. Without one, it is decorative.
 
+### Loaded Bar
+**A barbell seen from the side, on each workout type card.** `LoadedBar` draws a thin shaft, a shoulder, and a thicker sleeve in Bar Steel. It loads one plate for each top artist, in rank order, against the shoulder. A small clamp collar with a lever locks the plates.
+- **Motion:** When the card becomes active, the bar starts empty. Each plate slides on from the right in 560ms, with a 300ms step. Then the collar slides on and its lever snaps flat in 180ms. The motion runs only on the active card: a card that is not shown yet holds the empty bar, and a card that leaves keeps the bar as it is.
+- **Reduced motion:** The plates and the collar fade in one at a time and do not move. The lever does not move.
+
 ### Bar Button
-**A loaded barbell: black, full width, and heavy.** Black Rubber ground, Brushed Steel text in Title type, 6px radius, 1.05rem by 1rem padding, and the bar button shadow. Hover goes to #262523. Active moves down 2px. Disabled uses Worn Rubber with #b9b6b0 text and no motion. The light variant uses Brushed Steel with black text and goes to white on hover. The compact variant is auto width at 1.25rem.
+**A loaded barbell: black, full width, and heavy.** Black Rubber ground, Brushed Steel text in Title type, 6px radius, 1.05rem by 1rem padding, and the bar button shadow. Hover goes to Ink Hover. Active moves down 2px. Disabled uses Worn Rubber with Ink Disabled text and no motion. The light variant uses Brushed Steel with black text and goes to white on hover. The compact variant is auto width at 1.25rem.
 
 ### Text Button
 **The quiet second action.** No ground, 700 weight at 0.9375rem, and a 2px underline 4px below the text. Disabled is 35% opacity without the underline. Use it for Back, Next, Disconnect, Sync again, and Cancel.
@@ -272,19 +288,25 @@ Rectangles have small radii. A tag has 3px, controls and fields have 6px, and th
 **A stamped mark.** Label Tag type in a 2px box of the text color with a 3px radius. It marks sample data as SAMPLE.
 
 ### Legend and Runner List
-**The ranked list.** On the home screen and the trend card, each legend row has a plate chip, the plate weight, and the name. The genre list, the runner lists, and the workout lists use one mini plate: a 2.1rem plate with its kg number in Stamp type, an inner edge, and a groove ring. Each genre row has the name, the play count, and a 6px bar in the plate color that compares the plays with the top genre. Each runner row has the name in List type, an optional artist line, and the play count. A long name ends with an ellipsis.
+**The ranked list.** On the home screen and the trend card, each legend row has a plate chip, the plate weight, and the name. The genre list, the runner lists, and the workout lists use one mini plate: a 2.1rem plate with its kg number in Stamp type, an inner edge, and a groove ring. Each genre row has the name, the play count, and a 6px bar in the plate color that compares the plays with the top genre. Each runner row has the name in List type, an optional artist line, and the play count. A long name ends with an ellipsis. The PR tabs use the same mini plate at 1.6rem.
 
 ### Share Screen
-**The last step of the deck.** "Share my year" on the end card opens a modal dialog on Chalked Concrete. It has the image preview with the story card shadow, then three groups of choices: Card, Colors, and Size. Card and Size choices are 2px ink chips; the selected chip is black. Each color swatch is a 3.25rem tile of the palette ground with three concentric plates; the selected swatch has an ink ring. "Share image" sends the PNG to the share sheet of the device; "Save image" downloads it. On a phone, the actions stay at the bottom of the screen. From 52rem, the preview and the choices sit side by side.
+**The last step of the deck.** "Share my year" on the end card opens a modal dialog on Chalked Concrete. It has the image preview with the story card shadow, then three groups of choices: Card, Colors, and Size. Card and Size choices are chips with a 2px border in ink at 50%; the selected chip is black. The Card choice has two steps. The first step has a chip for each card, and the two PR kinds, Heaviest PRs and Set volume PRs, have their own line under the other chips. When the user picks a PR kind, a row of tiles opens under that line: "All" with the plates of all the PRs, then one tile for each PR with its rank plate, the lift on up to three lines, and the value. The selected tile is black, as a chip is. When the controls are narrower than 21.25rem, each tile is a row with the plate, the lift on up to two lines, and the value. Each color swatch is a 3.25rem tile of the palette ground with three concentric plates; the selected swatch has an ink ring. "Share image" sends the PNG to the share sheet of the device; "Save image" downloads it. On a phone, the actions are in a bar that is fixed to the bottom of the screen, and only the content above it scrolls. The status note, for example "Image saved.", sits beside "Save image". From 52rem, the preview and the choices sit side by side.
 
 ### Share Images
-**A card that leaves the app.** The Worker renders each image (see README.md). Each image has the line "HEAVY ROTATION {year}" and the Hevy username as "@USERNAME" at the top, then the same parts as the deck: plate stacks with rim text and kg stamps, mini plates, and the side-view barbell. The text is in the first person ("I trained to …"). A palette changes the ground, the text, and the five plate colors together, and each palette keeps text contrast at 4.5:1 or more. The default palette is Concrete, with the competition plate colors.
+**A card that leaves the app.** The Worker renders each image (see README.md). Each image has the line "HEAVY ROTATION {year}" and the Hevy username as "@USERNAME" at the top, and "HEAVYROTATION.YARR.IS" at the bottom, both in Stamp type. On a story, these lines are 260px from the top and the bottom edges, clear of the controls of Instagram and TikTok. Between them are the same parts as the deck: plate stacks with rim text and kg stamps, mini plates, and the side-view barbell. The text is in the first person ("I trained to …"). A palette changes the ground, the text, and the five plate colors together, and each palette keeps text contrast at 4.5:1 or more. The default palette is Concrete, with the competition plate colors.
 
 ### Setup Steps
 **Three plates on the way to the bar.** Hevy, Last.fm, and Build each have a 0.75rem plate mark in rank color. The current step is black with a full plate. Future steps are Worn Rubber with the plate at 35% opacity. Done steps have a 2px line through them.
 
 ### Story Card and Deck
-**Cards stack like plates.** Each card fills the deck with an 18px radius, the story card shadow, and one ground: Black Rubber, Chalked Concrete, Competition Green, Competition Yellow, or Brushed Steel. The next card sits 12px lower at 95.5% scale, and the card after it 22px lower at 92%. A card that leaves turns -10 degrees and moves off to the left. Swipe, edge taps, Back and Next, and the arrow keys move through the deck. Cards move in 460ms on the standard ease-out.
+**Cards stack like plates.** Each card fills the deck with an 18px radius, the story card shadow, and one ground: Black Rubber, Chalked Concrete, Competition Green, Competition Yellow, or Brushed Steel. The next card sits 12px lower at 95.5% scale, and the card after it 22px lower at 92%. Under the deck, the space is the peek distance plus 4px, so these cards stay clear of Back and Next. A card that leaves turns -10 degrees and moves off to the left. Swipe, edge taps, Back and Next, and the arrow keys move through the deck. When the focus is in a card and the card changes, the new card gets the focus. Cards move in 460ms on the standard ease-out.
+
+The two PR cards, Heaviest and Set volume, come after the top song card. Each card shows one PR, the hero, and starts with the first PR. The record takes the free space, as the stack on the end card does. It has the plate of the rank of the hero and the album art of its song. Under it are the PR value in lb as the name and a caption of short lines: the lift, the gain with an up arrow and the date, and the song. A set volume PR also shows its set, for example "Set 130 lb × 12". The rim says "New Heaviest" or "New Set volume". The up arrow is an SVG in the ink of the card, not a plate color.
+
+When a card has more than one PR, a row of PR tabs is under the caption, one tab for each PR in rank order. A tab has the mini plate of its rank, the lift in List type at 0.875rem on up to three lines, and the value. Each tab has a 2px border in the card ink at 50%, and the 6px control radius. A long word breaks with a hyphen, so that it stays in the tab. When the card content is narrower than 17.25rem, each tab is a row with the plate, the lift on one line, and the value. Because the limit is in rem, a larger text size also gives rows. The pressed tab is the hero: it has a full-ink border and a 14% ink tint. A tap on a tab makes its PR the hero. The new record plays the drop motion again, and the caption rises 0.5rem and fades in over 360ms. A swipe that starts on a tab still moves the deck. With reduced motion, the record changes at once and the caption only fades in.
+
+A tall card scrolls inside its frame. The card actions stay at the bottom of the card on the card ground. When the viewport is 820px high or less, the cards under the active card sit 8px and 14px lower, and the cards use smaller stacks, mini plates, and list rows, so that most cards fit without a scroll. On the end card, the plate stack takes the space that the heading, the summary, and the actions leave, with a minimum of 6.75rem. On the trend card, each month row is 27px high when there is space. The rows get smaller, to 24px at the minimum, when the card content is tall, for example for a three-line heading.
 
 ### Deck Progress
 **Plates loaded onto a bar.** A 4px gray bar holds one 10 by 18px plate for each card. Past and current plates take their rank color. The current plate grows to 22px high. Future plates are concrete with a gray edge.

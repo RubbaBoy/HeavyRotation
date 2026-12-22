@@ -29,7 +29,7 @@ Hevy records workouts. Last.fm records listening. Neither service knows the musi
 
 1. It gets the workouts of the user for one calendar year.
 2. It finds each Last.fm scrobble that has a timestamp in the start–end window of a workout.
-3. It shows the result as a story of cards that the user swipes, in the style of Spotify Wrapped. The cards show top songs, artists, genres, trends, and how the music relates to the training.
+3. It shows the result as a story of cards that the user swipes, in the style of Spotify Wrapped. The cards show top songs, artists, genres, trends, and how the music relates to the training. For example, the PR cards show the heaviest sets and the sets with the most set volume (weight × reps) of the year, and the music of each PR workout. The user taps a PR to show it as the main PR of the card.
 4. It ends with images that the user can share.
 
 This document calls the result a "Wrapped".
@@ -76,7 +76,7 @@ Heavy Rotation is the only Wrapped for gym time. It reports only the music *duri
   - Cloudflare keeps the state of a sync run, with the encrypted token, for a maximum of 1 day. When a user disconnects Hevy, the Worker deletes the sync runs of that user.
   - D1 holds no credentials. The refresh token is only in the cookie.
   - The Last.fm username is in an HttpOnly cookie.
-  - Cloudflare D1 caches only the necessary data. For each workout, it keeps the ID, the title, and the times. For each scrobble, it keeps the time, the artist, the track, the album, and the URL of the album art. For each artist, it keeps the Last.fm top tags, for all users. For each album or track without Last.fm album art, it keeps the result of the Deezer search, for all users. It also caches the computed Wrapped. Thus, a share link can open the Wrapped again.
+  - Cloudflare D1 caches only the necessary data. For each workout, it keeps the ID, the title, the times, and the exercises with the type, weight, and reps of each set. For each of the 5 exercises with the most sets, it keeps the best weight and the best set volume before the year. For each scrobble, it keeps the time, the artist, the track, the album, and the URL of the album art. For each artist, it keeps the Last.fm top tags, for all users. For each album or track without Last.fm album art, it keeps the result of the Deezer search, for all users. It also caches the computed Wrapped. Thus, a share link can open the Wrapped again.
   - The Worker gets the scrobbles for time ranges that can contain more than one workout. It stores only the scrobbles in workout windows. It discards all other scrobbles.
   - When a user disconnects Hevy, the Worker deletes the cached workouts of that user.
   - Each hour, the Worker gets the scrobbles again for recent workouts, because Last.fm can receive scrobbles late.

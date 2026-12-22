@@ -1,8 +1,9 @@
+import { topExercises, type ExerciseBest, type WorkoutExercise } from "./analytics/records";
 import { clip, ensureSchema, MAX_TEXT, nowSeconds } from "./db";
 import { searchAlbumArt, searchTrackArt } from "./deezer";
 import { ApiError } from "./errors";
 import { artistGenre } from "./genres";
-import type { HevyWorkoutEvent } from "./hevy";
+import type { HevyExercise, HevyExerciseHistoryEntry, HevyWorkoutEvent } from "./hevy";
 import { getArtistTopTags, getRecentTracks, type RecentTracksPage, type Scrobble } from "./lastfm";
 import {
   clipWindow,
@@ -34,8 +35,30 @@ const toSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 /* ---------- Workouts ---------- */
 
+/** The maximum number of exercises and of sets in each exercise that the cache keeps for one workout. */
+const MAX_EXERCISES = 50;
+const MAX_SETS = 50;
+
+const numberOrNull = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
+/** Converts the exercises of a Hevy workout to the `workouts.exercises` form. */
+export function toExercises(exercises: HevyExercise[] | undefined): WorkoutExercise[] {
+  return (exercises ?? [])
+    .filter((e) => typeof e?.exercise_template_id === "string" && e.exercise_template_id !== "")
+    .slice(0, MAX_EXERCISES)
+    .map((e) => ({
+      id: clip(e.exercise_template_id),
+      title: clip(e.title ?? ""),
+      sets: (e.sets ?? []).slice(0, MAX_SETS).map((set) => ({
+        type: clip(String(set?.type ?? "normal")),
+        kg: numberOrNull(set?.weight_kg),
+        reps: numberOrNull(set?.reps),
+      })),
+    }));
+}
+
 export type WorkoutOp =
-  | { kind: "upsert"; id: string; title: string; start: number; end: number; updatedAt: string }
+  | { kind: "upsert"; id: string; title: string; start: number; end: number; updatedAt: string; exercises: WorkoutExercise[] }
   | { kind: "delete"; id: string };
 
 /** Converts a Hevy workout event to a database operation. A workout that starts before the year is deleted from the cache. */
@@ -54,6 +77,7 @@ export function eventToOp(event: HevyWorkoutEvent): WorkoutOp | null {
     start,
     end: Math.max(start, end),
     updatedAt: clip(w.updated_at ?? ""),
+    exercises: toExercises(w.exercises),
   };
 }
 
@@ -71,12 +95,12 @@ function opStatements(db: D1Database, hevyUserId: string, op: WorkoutOp): D1Prep
   return [
     db
       .prepare(
-        `INSERT INTO workouts (id, hevy_user_id, title, start_time, end_time, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO workouts (id, hevy_user_id, title, start_time, end_time, updated_at, exercises) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET title = excluded.title, start_time = excluded.start_time,
-           end_time = excluded.end_time, updated_at = excluded.updated_at
+           end_time = excluded.end_time, updated_at = excluded.updated_at, exercises = excluded.exercises
          WHERE workouts.hevy_user_id = excluded.hevy_user_id`,
       )
-      .bind(op.id, hevyUserId, op.title, op.start, op.end, op.updatedAt),
+      .bind(op.id, hevyUserId, op.title, op.start, op.end, op.updatedAt, JSON.stringify(op.exercises)),
   ];
 }
 
@@ -90,24 +114,113 @@ export async function saveWorkoutEvents(db: D1Database, hevyUserId: string, even
   return events.length;
 }
 
-/** Returns the `since` time for the next workout sync: the saved cursor minus an overlap, or the start of the year. */
+/**
+ * Returns the `since` time for the next workout sync: the saved cursor minus an overlap, or the start of the year.
+ * If a cached workout has no exercises, it returns the start of the year, so that the sync gets the exercises of all workouts.
+ */
 export async function workoutSyncSince(db: D1Database, hevyUserId: string): Promise<string> {
   await ensureSchema(db);
   const state = await db
-    .prepare("SELECT cursor FROM sync_state WHERE hevy_user_id = ?")
+    .prepare(
+      `SELECT cursor, EXISTS (SELECT 1 FROM workouts WHERE hevy_user_id = ?1 AND exercises IS NULL) AS missing
+       FROM sync_state WHERE hevy_user_id = ?1`,
+    )
     .bind(hevyUserId)
-    .first<{ cursor: string | null }>();
-  return state?.cursor ? toIso(Math.max(YEAR_START, toSeconds(state.cursor) - CURSOR_OVERLAP)) : toIso(YEAR_START);
+    .first<{ cursor: string | null; missing: number }>();
+  if (!state?.cursor || state.missing) return toIso(YEAR_START);
+  return toIso(Math.max(YEAR_START, toSeconds(state.cursor) - CURSOR_OVERLAP));
 }
 
-/** Saves the start time of a complete workout sync as the cursor for the next sync. */
+/**
+ * Saves the start time of a complete workout sync as the cursor for the next sync.
+ * Hevy sent no event for a workout that still has no exercises, so the workout gets an empty list.
+ */
 export async function finishWorkoutSync(db: D1Database, hevyUserId: string, startedAt: number): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO sync_state (hevy_user_id, cursor) VALUES (?, ?)
+         ON CONFLICT (hevy_user_id) DO UPDATE SET cursor = excluded.cursor`,
+      )
+      .bind(hevyUserId, toIso(startedAt)),
+    db.prepare("UPDATE workouts SET exercises = '[]' WHERE hevy_user_id = ? AND exercises IS NULL").bind(hevyUserId),
+  ]);
+}
+
+/* ---------- Exercise bests ---------- */
+
+/** The cached exercises of the workouts of a Hevy user in the year, and the saved bests before the year. */
+export interface ExerciseData {
+  /** The exercises of each workout, by workout ID. */
+  exercises: Map<string, WorkoutExercise[]>;
+  /** The bests before the year, by exercise template ID. */
+  bests: Map<string, ExerciseBest>;
+}
+
+function parseExercises(json: string): WorkoutExercise[] {
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? (value as WorkoutExercise[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Reads the exercise data of a Hevy user. It ignores bests that are not for the current year. */
+export async function readExerciseData(db: D1Database, hevyUserId: string): Promise<ExerciseData> {
+  await ensureSchema(db);
+  const [workouts, bests] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare("SELECT id, exercises FROM workouts WHERE hevy_user_id = ? AND start_time >= ? AND exercises IS NOT NULL")
+      .bind(hevyUserId, YEAR_START),
+    db
+      .prepare("SELECT exercise_template_id, weight_kg, set_volume FROM exercise_bests WHERE hevy_user_id = ? AND before_time = ?")
+      .bind(hevyUserId, YEAR_START),
+  ]);
+  return {
+    exercises: new Map(
+      (workouts.results as { id: string; exercises: string }[]).map((r) => [r.id, parseExercises(r.exercises)]),
+    ),
+    bests: new Map(
+      (bests.results as { exercise_template_id: string; weight_kg: number | null; set_volume: number | null }[]).map((r) => [
+        r.exercise_template_id,
+        { weightKg: r.weight_kg, setVolume: r.set_volume },
+      ]),
+    ),
+  };
+}
+
+/** Returns the top exercises of a Hevy user that have no saved bests for the current year. */
+export async function exercisesNeedingBests(db: D1Database, hevyUserId: string): Promise<string[]> {
+  const { exercises, bests } = await readExerciseData(db, hevyUserId);
+  return topExercises(exercises.values()).filter((id) => !bests.has(id));
+}
+
+/** Saves the best weight and the best set volume of the history of one exercise. Warm-up sets do not count. */
+export async function saveExerciseBest(
+  db: D1Database,
+  hevyUserId: string,
+  exerciseTemplateId: string,
+  history: HevyExerciseHistoryEntry[],
+): Promise<void> {
+  let weight: number | null = null;
+  let volume: number | null = null;
+  for (const entry of history) {
+    if (entry.set_type === "warmup") continue;
+    const kg = numberOrNull(entry.weight_kg);
+    const reps = numberOrNull(entry.reps);
+    if (kg === null || kg <= 0) continue;
+    weight = Math.max(weight ?? 0, kg);
+    if (reps !== null && reps > 0) volume = Math.max(volume ?? 0, kg * reps);
+  }
   await db
     .prepare(
-      `INSERT INTO sync_state (hevy_user_id, cursor) VALUES (?, ?)
-       ON CONFLICT (hevy_user_id) DO UPDATE SET cursor = excluded.cursor`,
+      `INSERT INTO exercise_bests (hevy_user_id, exercise_template_id, before_time, weight_kg, set_volume, fetched_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (hevy_user_id, exercise_template_id) DO UPDATE SET before_time = excluded.before_time,
+         weight_kg = excluded.weight_kg, set_volume = excluded.set_volume, fetched_at = excluded.fetched_at`,
     )
-    .bind(hevyUserId, toIso(startedAt))
+    .bind(hevyUserId, clip(exerciseTemplateId), YEAR_START, weight, volume, nowSeconds())
     .run();
 }
 
@@ -621,7 +734,7 @@ export async function readWorkouts(db: D1Database, hevyUserId: string, lastfmNam
 }
 
 /**
- * Deletes the cached workouts, windows, sync state, and sync runs of a Hevy user.
+ * Deletes the cached workouts, windows, sync state, sync runs, and exercise bests of a Hevy user.
  * Scrobbles stay, because they are public Last.fm data. The maintenance Workflow deletes scrobbles that no window covers.
  */
 export async function deleteUserData(db: D1Database, hevyUserId: string): Promise<void> {
@@ -633,5 +746,6 @@ export async function deleteUserData(db: D1Database, hevyUserId: string): Promis
     db.prepare("DELETE FROM workouts WHERE hevy_user_id = ?").bind(hevyUserId),
     db.prepare("DELETE FROM sync_state WHERE hevy_user_id = ?").bind(hevyUserId),
     db.prepare("DELETE FROM sync_runs WHERE hevy_user_id = ?").bind(hevyUserId),
+    db.prepare("DELETE FROM exercise_bests WHERE hevy_user_id = ?").bind(hevyUserId),
   ]);
 }

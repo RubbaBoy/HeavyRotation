@@ -1,5 +1,5 @@
 // Sample data for design previews in development only. Open the app with `?preview=deck` or `?preview=sync`.
-import type { GenreTrendResponse, StatsResponse, SyncSnapshot, WorkoutArtists } from "./api";
+import type { GenreTrendResponse, PersonalRecord, PersonalRecordsResponse, StatsResponse, SyncSnapshot, WorkoutArtists } from "./api";
 
 /** A generated square picture that stands in for album art in the preview. */
 const SAMPLE_ART =
@@ -119,4 +119,29 @@ export const SAMPLE_TREND: GenreTrendResponse = {
     unknown,
     total: a + b + c + d + e + other + unknown,
   })),
+};
+
+const sampleRecord = (r: Partial<PersonalRecord> & Pick<PersonalRecord, "kind" | "exercise" | "weightKg" | "value" | "previous">): PersonalRecord => ({
+  workoutTitle: "Push Day",
+  workoutStart: Date.UTC(2026, 3, 15, 18) / 1000,
+  reps: 5,
+  gain: (r.value - r.previous) / r.previous,
+  artist: "Sample Artist One",
+  artistPlays: 6,
+  workoutPlays: 14,
+  track: "Sample Song Title",
+  imageUrl: SAMPLE_ART,
+  ...r,
+});
+
+export const SAMPLE_RECORDS: PersonalRecordsResponse = {
+  heaviest: [
+    sampleRecord({ kind: "heaviest", exercise: "Bench Press (Barbell)", weightKg: 102.06, value: 102.06, previous: 92.99 }),
+    sampleRecord({ kind: "heaviest", exercise: "Seated Incline Curl (Dumbbell)", weightKg: 31.75, value: 31.75, previous: 29.48, workoutTitle: "Pull Day", artist: "The Second Sample", track: "Second Sample Song", imageUrl: null }),
+    sampleRecord({ kind: "heaviest", exercise: "Overhead Triceps Extension (Cable)", weightKg: 58.97, value: 58.97, previous: 54.43, artist: "A Fifth Sample Act With A Long Name", track: "Fifth" }),
+  ],
+  volume: [
+    sampleRecord({ kind: "volume", exercise: "Overhead Triceps Extension (Cable)", weightKg: 58.97, reps: 12, value: 707.6, previous: 598.7 }),
+    sampleRecord({ kind: "volume", exercise: "Lat Pulldown (Cable)", weightKg: 72.57, reps: 10, value: 725.7, previous: 653.2, workoutTitle: "Pull Day", artist: "Third Example Band", track: "Third", imageUrl: null }),
+  ],
 };

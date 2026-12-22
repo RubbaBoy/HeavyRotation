@@ -241,12 +241,23 @@ export function loadedBar(plays: readonly number[], width: number, palette: Shar
   return svgImage(svg, width, (width * H) / W);
 }
 
+/** An up arrow for a gain, as tall as text of the given size. */
+export function upArrow(size: number, color: string): Node {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 12"><path d="M5 0 10 6.2H6.6V12H3.4V6.2H0z" fill="${color}"/></svg>`;
+  return svgImage(svg, size * 0.62, size * 0.75);
+}
+
 /** The top line of each image: the name of the app and the year, and the Hevy username. */
 export function header(year: number, user: string | null, width: number, size: number, palette: SharePalette): Node {
   return h("div", { width, justifyContent: "space-between", alignItems: "center" }, [
     text(`HEAVY ROTATION ${year}`, "stamp", size, palette.ink, {}, 0.14),
     user ? text(clip(`@${user}`.toUpperCase(), "stamp", size, width * 0.4, 0.14), "stamp", size, palette.soft, {}, 0.14) : null,
   ]);
+}
+
+/** The bottom line of each image: the address of the app. */
+export function footer(host: string, width: number, size: number, palette: SharePalette): Node {
+  return h("div", { width }, [text(host.toUpperCase(), "stamp", size, palette.soft, {}, 0.14)]);
 }
 
 /** A heading in the display style, one element for each line. */

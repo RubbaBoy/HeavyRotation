@@ -9,13 +9,16 @@
  * Times are Unix seconds. Last.fm usernames are lowercase.
  */
 const SCHEMA = [
+  // `exercises` is a JSON array of WorkoutExercise (see worker/sync.ts), in workout order.
+  // It is NULL until a sync saves the exercises of the workout. Then the next sync gets all workouts of the year (see workoutSyncSince).
   `CREATE TABLE IF NOT EXISTS workouts (
     id TEXT PRIMARY KEY,
     hevy_user_id TEXT NOT NULL,
     title TEXT NOT NULL,
     start_time INTEGER NOT NULL,
     end_time INTEGER NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    exercises TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS workouts_user_start ON workouts (hevy_user_id, start_time)`,
   `CREATE TABLE IF NOT EXISTS scrobbles (
@@ -81,10 +84,26 @@ const SCHEMA = [
     fetched_at INTEGER NOT NULL,
     PRIMARY KEY (kind, artist, title)
   )`,
+  // The best sets of one exercise template that a Hevy user did before `before_time`, from the Hevy exercise history.
+  // The PRs of the year are sets that beat these values. Warm-up sets do not count.
+  // `weight_kg` is the heaviest weight. `set_volume` is the highest weight x reps of one set. Each is NULL if no set has a value.
+  // The Worker gets the history again when `before_time` is not the start of the current year.
+  `CREATE TABLE IF NOT EXISTS exercise_bests (
+    hevy_user_id TEXT NOT NULL,
+    exercise_template_id TEXT NOT NULL,
+    before_time INTEGER NOT NULL,
+    weight_kg REAL,
+    set_volume REAL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (hevy_user_id, exercise_template_id)
+  )`,
 ];
 
 /** Columns that the SCHEMA tables have, but that a database from an older schema does not have. */
-const ADDED_COLUMNS = [{ table: "scrobbles", column: "image_url", type: "TEXT" }];
+const ADDED_COLUMNS = [
+  { table: "scrobbles", column: "image_url", type: "TEXT" },
+  { table: "workouts", column: "exercises", type: "TEXT" },
+];
 
 export const MAX_TEXT = 300;
 

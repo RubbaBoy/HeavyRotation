@@ -49,13 +49,18 @@ export default function GenreTimeline({ trend }: { trend: GenreTrendResponse }) 
         </li>
       </ul>
 
-      <ol className="timeline__rows" aria-hidden="true">
+      <ol
+        className="timeline__rows"
+        aria-label={bucket === "month" ? "Months" : "Weeks"}
+        style={{ "--rows": points.length } as CSSProperties}
+      >
         {points.map((p, i) => (
           <li key={p.start}>
             <button
               type="button"
-              tabIndex={-1}
               className={`timeline__row${i === selected ? " is-selected" : ""}`}
+              aria-pressed={i === selected}
+              aria-label={detailText(p, genres, bucket)}
               onClick={() => setSelected(i)}
             >
               <span className="timeline__label">{pointLabel(p, bucket)}</span>
@@ -79,37 +84,10 @@ export default function GenreTimeline({ trend }: { trend: GenreTrendResponse }) 
         ))}
       </ol>
 
-      <p className="timeline__detail" aria-live="polite">
+      {/* Each row button names its numbers, so the detail line is only for sighted users. */}
+      <p className="timeline__detail" aria-hidden="true">
         {current ? detailText(current, genres, bucket) : "No music during workouts yet."}
       </p>
-
-      <table className="visually-hidden">
-        <caption>Plays of each genre, {bucket === "month" ? "by month" : "by week"}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{bucket === "month" ? "Month" : "Week"}</th>
-            {genres.map((g) => (
-              <th key={g} scope="col">
-                {g}
-              </th>
-            ))}
-            <th scope="col">Other</th>
-            <th scope="col">Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {points.map((p) => (
-            <tr key={p.start}>
-              <th scope="row">{longPointLabel(p, bucket)}</th>
-              {genres.map((g, i) => (
-                <td key={g}>{p.counts[i] ?? 0}</td>
-              ))}
-              <td>{p.other + p.unknown}</td>
-              <td>{p.total}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }

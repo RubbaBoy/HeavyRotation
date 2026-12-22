@@ -112,6 +112,22 @@ export interface HevyWorkout {
   end_time: string;
   /** ISO 8601. */
   updated_at: string;
+  exercises?: HevyExercise[];
+}
+
+/** An exercise of a workout, with only the fields that the Worker uses. */
+export interface HevyExercise {
+  title: string;
+  exercise_template_id: string;
+  sets?: HevySet[];
+}
+
+/** A set of an exercise. Hevy does not record when the user did the set. */
+export interface HevySet {
+  /** "normal", "warmup", "dropset", or "failure". */
+  type: string;
+  weight_kg: number | null;
+  reps: number | null;
 }
 
 export type HevyWorkoutEvent =
@@ -136,4 +152,27 @@ export async function listWorkoutEvents(
   const query = new URLSearchParams({ since, page: String(page), pageSize: "10" });
   const res = await hevyFetch(credential, `/v1/workouts/events?${query}`);
   return (await res.json()) as HevyWorkoutEventsPage;
+}
+
+/** A set in the history of one exercise, with only the fields that the Worker uses. */
+export interface HevyExerciseHistoryEntry {
+  weight_kg: number | null;
+  reps: number | null;
+  /** "normal", "warmup", "dropset", or "failure". */
+  set_type: string;
+}
+
+/**
+ * Gets all the sets of one exercise template that the user did before a time. The response has no pages.
+ * With OAuth, this endpoint needs the `read-workout` scope.
+ */
+export async function getExerciseHistory(
+  credential: HevyCredential,
+  exerciseTemplateId: string,
+  before: string,
+): Promise<HevyExerciseHistoryEntry[]> {
+  const query = new URLSearchParams({ end_date: before });
+  const res = await hevyFetch(credential, `/v1/exercise_history/${encodeURIComponent(exerciseTemplateId)}?${query}`);
+  const body = (await res.json()) as { exercise_history?: HevyExerciseHistoryEntry[] };
+  return body.exercise_history ?? [];
 }
