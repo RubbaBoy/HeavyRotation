@@ -61,6 +61,11 @@ export function isTransientFetchError(err: unknown): boolean {
   return err instanceof TypeError || (err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError"));
 }
 
+/** The `kind` of a transient fetch error in the `upstream_error` log event. */
+export function transientKind(err: unknown): "timeout" | "network" {
+  return err instanceof DOMException ? "timeout" : "network";
+}
+
 /** Returns the value of a Worker secret. Throws `server_misconfigured` if the value is missing. */
 export function requireEnv<K extends keyof Env>(env: Env, name: K): NonNullable<Env[K]> {
   const value = env[name];

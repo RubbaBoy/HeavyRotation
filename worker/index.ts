@@ -1,13 +1,14 @@
 import { exports } from "cloudflare:workers";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { routePath } from "hono/route";
 import { secureHeaders } from "hono/secure-headers";
 import { computeStats } from "./analytics";
 import { computeWorkoutArtists } from "./analytics/by-workout";
 import { computeRecords } from "./analytics/records";
 import { computeSession, sessionCards, toDetail, toSummary } from "./analytics/session";
 import { computeGenreTrend } from "./analytics/trends";
-import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
+import { readCookie, removeCookie, writeCookie, type AppEnv, type Ctx } from "./cookies";
 import { ensureSchema, nowSeconds } from "./db";
 import { ApiError, rateLimited, requireEnv } from "./errors";
 import { addWorkoutImage, getWorkoutMediaCount, buildAuthorizeUrl, exchangeCode, HEVY_MAX_MEDIA, HEVY_PAGE_SIZE } from "./hevy";
@@ -16,6 +17,7 @@ import { publicUrl } from "./public-url";
 import { getLastfmUser } from "./lastfm";
 import { asRetryable, clientIp, take } from "./limits";
 import { seal } from "./session";
+import { logEvent, userKey } from "./telemetry";
 import { findPalette } from "./share/palettes";
 import { fetchArt, renderCard, renderNode } from "./share/render";
 import { DEFAULT_SESSION_LAYOUT, SESSION_CARDS, SESSION_LAYOUTS, SHARE_CARDS, SHARE_FORMATS, type SessionCard, type SessionLayout, type ShareCard, type ShareFormat } from "./share/options";
@@ -55,7 +57,7 @@ const LASTFM_COOKIE = "lastfm_user";
 const LASTFM_COOKIE_TTL = 365 * 24 * 60 * 60;
 const MAX_BODY_BYTES = 1024;
 
-const app = new Hono<{ Bindings: Env }>().basePath("/api");
+const app = new Hono<AppEnv>().basePath("/api");
 
 /* ---------- Middleware ---------- */
 
@@ -103,7 +105,7 @@ async function readJson(c: Ctx): Promise<Record<string, unknown>> {
 }
 
 /** Applies the IP rate limit. Use it on routes that call an upstream API without a verified identity. */
-const anonLimit: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
+const anonLimit: MiddlewareHandler<AppEnv> = async (c, next) => {
   await take(c.env.RL_ANON, clientIp(c.req.raw), "anon");
   await next();
 };
@@ -114,6 +116,7 @@ const anonLimit: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
 async function requireHevyUser(c: Ctx, options?: { minValidSeconds?: number }): Promise<HevySession> {
   const session = await readSession(c, options);
   if (!session) throw new ApiError("not_connected", 401, "Hevy is not connected.");
+  c.set("hevyUserId", session.userId);
   return session;
 }
 
@@ -179,7 +182,7 @@ app.get("/hevy/callback", async (c) => {
     await startSession(c, tokens);
     return back();
   } catch (err) {
-    console.error("Hevy OAuth callback failed", err instanceof ApiError ? err.code : "network_error");
+    logEvent("hevy_oauth_failed", { code: err instanceof ApiError ? err.code : "network_error" }, "error");
     return back("oauth_error");
   }
 });
@@ -203,7 +206,7 @@ app.post("/hevy/logout", async (c) => {
     for (let i = 0; i < ids.length; i += 100) {
       // `deleteBatch` also stops a run that is in progress. An ID whose instance is past its retention gives an error. Ignore it.
       await exports.SyncWorkflow.deleteBatch(ids.slice(i, i + 100)).catch(() => {
-        console.error("Deleting sync runs failed");
+        logEvent("sync_runs_delete_failed", {}, "error");
       });
     }
     await deleteUserData(db, session.userId);
@@ -309,7 +312,7 @@ app.post("/sync", smallBody, async (c) => {
     await exports.SyncWorkflow.create({ id: runId, params });
   } catch {
     await deleteRun(db, runId);
-    console.error("Starting a sync run failed");
+    logEvent("sync_start_failed", { scope }, "error");
     throw new ApiError("upstream_unavailable", 503, "The sync could not start. It tries again automatically.", {
       retryAfter: 10,
     });
@@ -414,6 +417,12 @@ app.post("/sync/cancel", async (c) => {
       // The run finished, or its instance does not exist.
     }
     await finishRun(db, run.runId, { status: "cancelled" });
+    // A cancelled run does not reach its `finish` step, so it writes no `sync_run` event.
+    logEvent("sync_cancel", {
+      user: await userKey(c.env.SESSION_SECRET, user.userId),
+      scope: run.scope,
+      afterMs: Math.max(0, Date.now() - run.createdAt * 1000),
+    });
   }
   return c.json<SyncRunResponse>(await syncResponse(db, user.userId));
 });
@@ -689,9 +698,34 @@ app.post("/sessions/:id/:card/hevy", async (c) => {
 
 app.notFound((c) => c.json<ApiErrorBody>({ error: { code: "not_found", message: "Unknown API route." } }, 404));
 
-app.onError((err, c) => {
+/** Error codes that are a normal state of a visitor. They write no log event. */
+const QUIET_CODES: readonly string[] = ["not_connected", "session_expired"];
+
+/**
+ * Writes the `api_error` log event of a failed request. The route is the pattern, for example "/api/sessions/:id",
+ * so the event holds no workout ID. The event holds the user key only if the request has a valid session cookie.
+ */
+async function logApiError(c: Ctx, status: number, code: string, scope?: string): Promise<void> {
+  // `readSession` can refresh the Hevy tokens. Do not call it here: read the user ID that the route saved.
+  const userId = c.get("hevyUserId");
+  logEvent(
+    "api_error",
+    {
+      method: c.req.method,
+      route: routePath(c, -1),
+      status,
+      code,
+      scope,
+      user: userId ? await userKey(c.env.SESSION_SECRET, userId) : undefined,
+    },
+    status >= 500 ? "error" : "warn",
+  );
+}
+
+app.onError(async (err, c) => {
   const error = asRetryable(err) ?? err;
   if (error instanceof ApiError) {
+    if (!QUIET_CODES.includes(error.code)) await logApiError(c, error.status, error.code, error.scope);
     if (error.code === "session_expired") endSession(c);
     if (error.code === "rate_limited" || error.code === "upstream_unavailable") {
       c.header("Retry-After", String(error.retryAfter ?? 15));
@@ -701,7 +735,7 @@ app.onError((err, c) => {
       error.status,
     );
   }
-  console.error("Unhandled API error", error instanceof Error ? error.name : "unknown");
+  await logApiError(c, 500, "internal_error");
   return c.json<ApiErrorBody>({ error: { code: "internal_error", message: "Something went wrong." } }, 500);
 });
 

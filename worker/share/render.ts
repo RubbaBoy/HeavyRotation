@@ -1,5 +1,6 @@
 // Renders a share image: Satori lays out the template as SVG, and resvg turns the SVG into a PNG.
 
+import { tracing } from "cloudflare:workers";
 import { Resvg } from "@cf-wasm/resvg";
 import satori from "@cf-wasm/satori";
 import bodyBoldExt from "./fonts/archivo-body-bold-latin-ext.bin";
@@ -27,12 +28,16 @@ const FONTS = [
   { name: "Archivo", data: bodyBoldExt, weight: 700 as const },
 ].map((f) => ({ ...f, style: "normal" as const }));
 
-/** Returns the PNG of a template. */
+/** Returns the PNG of a template. The two trace spans show the time of each render stage. */
 export async function renderNode(node: Node, width: number, height: number): Promise<Uint8Array> {
   // The Node type has the same shape as a React element, which Satori reads.
-  const svg = await satori(node as never, { width, height, fonts: FONTS, loadAdditionalAsset: loadFallbackFonts as never });
-  const resvg = await Resvg.async(svg, { fitTo: { mode: "width", value: width } });
-  return resvg.render().asPng();
+  const svg = await tracing.enterSpan("share.satori", () =>
+    satori(node as never, { width, height, fonts: FONTS, loadAdditionalAsset: loadFallbackFonts as never }),
+  );
+  return tracing.enterSpan("share.resvg", async () => {
+    const resvg = await Resvg.async(svg, { fitTo: { mode: "width", value: width } });
+    return resvg.render().asPng();
+  });
 }
 
 /** Returns the PNG of the card, or null when the data has nothing to show on the card. */
@@ -51,7 +56,11 @@ const ART_TIMEOUT_MS = 4_000;
  * Gets the album art as a data URL, or null when it is not available.
  * Only HTTPS images are read, and a failure gives null, so that the card shows the play count in the hub.
  */
-export async function fetchArt(url: string | null): Promise<string | null> {
+export function fetchArt(url: string | null): Promise<string | null> {
+  return tracing.enterSpan("share.art", () => readArt(url));
+}
+
+async function readArt(url: string | null): Promise<string | null> {
   if (!url?.startsWith("https://")) return null;
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(ART_TIMEOUT_MS) });

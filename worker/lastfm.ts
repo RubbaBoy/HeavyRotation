@@ -1,4 +1,5 @@
-import { ApiError, isTransientFetchError, upstreamUnavailable } from "./errors";
+import { ApiError, isTransientFetchError, transientKind, upstreamUnavailable } from "./errors";
+import { logEvent } from "./telemetry";
 import { MIN_TAG_WEIGHT } from "./genres/resolve";
 import type { LastfmUserResponse } from "./types";
 
@@ -47,12 +48,19 @@ export async function lastfmCall<T>(
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
-    if (isTransientFetchError(err)) throw upstreamUnavailable("lastfm");
+    if (isTransientFetchError(err)) {
+      logEvent("upstream_error", { api: "lastfm", kind: transientKind(err) }, "warn");
+      throw upstreamUnavailable("lastfm");
+    }
     throw err;
   }
   const body = (await res.json().catch(() => null)) as ({ error?: number; message?: string } & T) | null;
 
   if (body && typeof body.error === "number") {
+    // Errors 6 and 17 are answers about the Last.fm user, not errors of Last.fm.
+    if (body.error !== 6 && body.error !== 17) {
+      logEvent("upstream_error", { api: "lastfm", kind: "api_error", status: res.status, lastfmError: body.error }, "warn");
+    }
     switch (body.error) {
       case 6: // Invalid parameters, or the user does not exist
         throw new ApiError("user_not_found", 404, "No Last.fm user with that name.");
@@ -71,6 +79,7 @@ export async function lastfmCall<T>(
         throw new ApiError("upstream_error", 502, `Last.fm error ${body.error}: ${body.message ?? "unknown"}`);
     }
   }
+  if (!res.ok || !body) logEvent("upstream_error", { api: "lastfm", kind: "http", status: res.status }, "warn");
   if (res.status >= 500) throw upstreamUnavailable("lastfm");
   if (!res.ok || !body) {
     throw new ApiError("upstream_error", 502, `Last.fm API error (${res.status}).`);

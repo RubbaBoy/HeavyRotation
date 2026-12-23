@@ -1,4 +1,5 @@
-import { ApiError, isTransientFetchError, upstreamUnavailable } from "./errors";
+import { ApiError, isTransientFetchError, transientKind, upstreamUnavailable } from "./errors";
+import { logEvent } from "./telemetry";
 
 /**
  * Client for the public Deezer API. The Worker uses it only to find album art for scrobbles that have no Last.fm album art.
@@ -104,7 +105,10 @@ async function deezerSearch<T>(path: string, q: string): Promise<T[]> {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
-    if (isTransientFetchError(err)) throw upstreamUnavailable("deezer");
+    if (isTransientFetchError(err)) {
+      logEvent("upstream_error", { api: "deezer", kind: transientKind(err) }, "warn");
+      throw upstreamUnavailable("deezer");
+    }
     throw err;
   }
   const body = (await res.json().catch(() => null)) as {
@@ -113,10 +117,12 @@ async function deezerSearch<T>(path: string, q: string): Promise<T[]> {
   } | null;
 
   if (body?.error) {
+    logEvent("upstream_error", { api: "deezer", kind: "api_error", status: res.status, deezerError: body.error.code }, "warn");
     // Code 4: "Quota limit exceeded". The gate sets the wait time (see worker/upstream-gate.ts).
     if (body.error.code === 4) throw new ApiError("rate_limited", 429, "Deezer is rate limiting requests.", { scope: "deezer" });
     throw new ApiError("upstream_error", 502, `Deezer error ${body.error.code ?? "unknown"}: ${body.error.message ?? ""}`);
   }
+  if (!res.ok || !body) logEvent("upstream_error", { api: "deezer", kind: "http", status: res.status }, "warn");
   if (res.status === 429) throw new ApiError("rate_limited", 429, "Deezer is rate limiting requests.", { scope: "deezer" });
   if (res.status >= 500) throw upstreamUnavailable("deezer");
   if (!res.ok || !body) throw new ApiError("upstream_error", 502, `Deezer API error (${res.status}).`);

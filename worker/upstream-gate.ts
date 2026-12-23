@@ -1,5 +1,6 @@
 import { DurableObject, exports } from "cloudflare:workers";
 import { ApiError } from "./errors";
+import { logEvent } from "./telemetry";
 import type { RateLimitScope, RetryableCode } from "./types";
 
 /**
@@ -100,7 +101,7 @@ export class UpstreamGate extends DurableObject<Env> {
     const next = nextCooldown(this.cooldown[api] ?? null, now, CONFIG[api].baseBackoff);
     this.cooldown[api] = next;
     await this.ctx.storage.put("cooldown", this.cooldown);
-    console.warn("Upstream rate limit", api, `cooldown ${Math.round((next.until - now) / 1000)}s`);
+    logEvent("upstream_cooldown", { api, cooldownS: Math.round((next.until - now) / 1000) }, "warn");
     return next.until - now;
   }
 }

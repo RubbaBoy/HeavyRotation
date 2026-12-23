@@ -3,6 +3,7 @@ import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
 import { publicUrl } from "./public-url";
 import { refreshTokens, type HevyTokenResponse } from "./hevy";
 import { randomToken, seal, unseal } from "./session";
+import { logEvent } from "./telemetry";
 
 /**
  * The Hevy OAuth session.
@@ -110,7 +111,7 @@ export async function readSession(c: Ctx, options: { minValidSeconds?: number } 
     return refreshed;
   } catch (err) {
     if (err instanceof ApiError && err.code === "server_misconfigured") throw err;
-    console.error("Hevy token refresh failed", err instanceof ApiError ? err.code : "network_error");
+    logEvent("hevy_refresh_failed", { code: err instanceof ApiError ? err.code : "network_error" }, "error");
     endSession(c);
     return null;
   }

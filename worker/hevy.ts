@@ -1,4 +1,5 @@
-import { ApiError, isTransientFetchError, upstreamUnavailable } from "./errors";
+import { ApiError, isTransientFetchError, transientKind, upstreamUnavailable } from "./errors";
+import { logEvent } from "./telemetry";
 
 /**
  * Client for the Hevy API.
@@ -89,10 +90,15 @@ export async function hevyFetch(credential: HevyCredential, path: string, init?:
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
   } catch (err) {
-    if (isTransientFetchError(err)) throw upstreamUnavailable("hevy");
+    if (isTransientFetchError(err)) {
+      logEvent("upstream_error", { api: "hevy", kind: transientKind(err) }, "warn");
+      throw upstreamUnavailable("hevy");
+    }
     throw err;
   }
   if (res.ok || options.pass?.includes(res.status)) return res;
+  // A 401 is the normal end of a Hevy connection, not an error of Hevy.
+  if (res.status !== 401) logEvent("upstream_error", { api: "hevy", kind: "http", status: res.status }, "warn");
 
   switch (res.status) {
     case 401:

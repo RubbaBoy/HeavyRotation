@@ -2,7 +2,7 @@
 
 ## Project
 
-Heavy Rotation is a web app. It shows the music that a user listened to during Hevy workouts, in the style of Spotify Wrapped. For the product requirements, see [PRODUCT.md](PRODUCT.md). For setup and the API, see [README.md](README.md).
+Heavy Rotation is a web app. It shows the music that a user listened to during Hevy workouts, in the style of Spotify Wrapped. For the product requirements, see [PRODUCT.md](PRODUCT.md). For setup, see [README.md](README.md). For the architecture and the API, see [ARCHITECTURE.md](ARCHITECTURE.md). For deployment and the logs, see [OPERATIONS.md](OPERATIONS.md).
 
 - The frontend is a React and Vite SPA in `src/`.
 - The Worker is a Hono app in `worker/`. It serves the SPA and the `/api/*` routes.

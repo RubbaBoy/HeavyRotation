@@ -10,7 +10,16 @@ import { publicUrl } from "./public-url";
  * and no `Domain`. This stops other subdomains from setting the cookie.
  * On http (local development), the names do not have the prefix, because the browser rejects `__Host-` cookies without `Secure`.
  */
-export type Ctx = Context<{ Bindings: Env }>;
+export type Ctx = Context<AppEnv>;
+
+/** The Hono environment of the API. */
+export interface AppEnv {
+  Bindings: Env;
+  Variables: {
+    /** The Hevy user ID of the session, after a route read the session. The `api_error` log event uses it. */
+    hevyUserId?: string;
+  };
+}
 
 function isHttps(c: Ctx): boolean {
   return publicUrl(c).protocol === "https:";
