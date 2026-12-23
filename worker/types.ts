@@ -17,6 +17,7 @@ export type ApiErrorCode =
   | "not_found"
   | "server_misconfigured"
   | "rate_limited"
+  | "sync_limit"
   | "upstream_unavailable"
   | "upstream_error";
 

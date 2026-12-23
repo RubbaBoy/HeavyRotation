@@ -15,6 +15,7 @@ import {
   artistsNeedingTags,
   countScrobbles,
   artNeedingLookup,
+  dropOtherWindows,
   exercisesNeedingBests,
   fetchDeezerArt,
   fetchArtistTags,
@@ -288,6 +289,7 @@ export class SyncWorkflow extends WorkflowEntrypoint<Env, SyncParams> {
       const at = Date.now();
       await ensureSchema(db);
       await setRunStatus(db, runId, "running");
+      await dropOtherWindows(db, hevyUserId, lastfmUser);
       return { since: await workoutSyncSince(db, hevyUserId), startedAt: nowSeconds(), at };
     });
     stats.startAt = at;

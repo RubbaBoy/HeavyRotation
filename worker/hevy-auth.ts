@@ -2,6 +2,7 @@ import { ApiError, requireEnv } from "./errors";
 import { readCookie, removeCookie, writeCookie, type Ctx } from "./cookies";
 import { publicUrl } from "./public-url";
 import { refreshTokens, type HevyTokenResponse } from "./hevy";
+import { take } from "./limits";
 import { randomToken, seal, unseal } from "./session";
 import { logEvent } from "./telemetry";
 
@@ -37,17 +38,32 @@ export function redirectUri(c: Ctx): string {
   return `${publicUrl(c).origin}/api/hevy/callback`;
 }
 
-export function issueState(c: Ctx): string {
+/** The content of the state cookie. */
+interface SealedState {
+  state: string;
+  /** The expiry time, in Unix milliseconds. */
+  exp: number;
+}
+
+/**
+ * Makes the OAuth state and writes the state cookie. The cookie is encrypted with SESSION_SECRET.
+ * Thus, a client cannot make a state cookie that the callback accepts.
+ */
+export async function issueState(c: Ctx): Promise<string> {
   const state = randomToken();
-  writeCookie(c, STATE_COOKIE, state, STATE_TTL_SECONDS);
+  const sealed: SealedState = { state, exp: Date.now() + STATE_TTL_SECONDS * 1000 };
+  writeCookie(c, STATE_COOKIE, await seal(requireEnv(c.env, "SESSION_SECRET"), STATE_COOKIE, sealed), STATE_TTL_SECONDS);
   return state;
 }
 
 /** Checks the OAuth state. The state cookie is single-use, so this function always deletes it. */
-export function consumeState(c: Ctx, received: string | undefined): boolean {
-  const expected = readCookie(c, STATE_COOKIE);
+export async function consumeState(c: Ctx, received: string | undefined): Promise<boolean> {
+  const value = readCookie(c, STATE_COOKIE);
   removeCookie(c, STATE_COOKIE);
-  return !!expected && !!received && expected.length === received.length && timingSafeEqual(expected, received);
+  if (!value || !received || !c.env.SESSION_SECRET) return false;
+  const expected = await unseal<SealedState>(c.env.SESSION_SECRET, STATE_COOKIE, value);
+  if (!expected || typeof expected.state !== "string" || !(expected.exp > Date.now())) return false;
+  return expected.state.length === received.length && timingSafeEqual(expected.state, received);
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -79,6 +95,7 @@ export async function startSession(c: Ctx, tokens: HevyTokenResponse): Promise<v
  * Reads the session cookie. If the access token expires in less than 60 seconds, or in less than `minValidSeconds`,
  * this function refreshes it and writes a new cookie.
  * Returns null and deletes the cookie if the session is not valid, is older than 30 days, or the refresh fails.
+ * A refresh counts against the rate limit of the user. Thus, the function can throw `rate_limited`.
  */
 export async function readSession(c: Ctx, options: { minValidSeconds?: number } = {}): Promise<HevySession | null> {
   const value = readCookie(c, SESSION_COOKIE);
@@ -92,6 +109,8 @@ export async function readSession(c: Ctx, options: { minValidSeconds?: number } 
   const margin = Math.max(REFRESH_MARGIN_MS, (options.minValidSeconds ?? 0) * 1000);
   if (session.expiresAt - now > margin) return session;
 
+  // The refresh calls Hevy. The limit stops a client that sends an old cookie again and again.
+  await take(c.env.RL_USER, session.userId, "user");
   try {
     const tokens = await refreshTokens(
       requireEnv(c.env, "HEVY_CLIENT_ID"),

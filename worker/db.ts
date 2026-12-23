@@ -71,6 +71,14 @@ const SCHEMA = [
   // A user has a maximum of one run that is not finished. Two requests at the same time cannot start two runs.
   `CREATE UNIQUE INDEX IF NOT EXISTS sync_runs_active ON sync_runs (hevy_user_id)
     WHERE status IN ('queued', 'running', 'waiting_fit')`,
+  // One row for each run that a user started, for the daily limit of runs (see countRunsSince in worker/sync-runs.ts).
+  // The rows stay when the user disconnects Hevy, so that a new connection does not reset the limit. The daily cleanup deletes them after 1 day.
+  `CREATE TABLE IF NOT EXISTS sync_starts (
+    run_id TEXT PRIMARY KEY,
+    hevy_user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS sync_starts_user ON sync_starts (hevy_user_id, created_at)`,
   `CREATE TABLE IF NOT EXISTS lastfm_profiles (
     lastfm_user TEXT PRIMARY KEY,
     year_total INTEGER NOT NULL,

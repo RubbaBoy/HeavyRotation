@@ -11,6 +11,8 @@ import displayExt from "./fonts/archivo-display-latin-ext.bin";
 import displayFont from "./fonts/archivo-display-latin.bin";
 import stampExt from "./fonts/archivo-stamp-latin-ext.bin";
 import stamp from "./fonts/archivo-stamp-latin.bin";
+import { DEEZER_IMAGE_HOSTS } from "../deezer";
+import { LASTFM_IMAGE_HOSTS } from "../lastfm";
 import { loadFallbackFonts } from "./fallback-fonts";
 import type { Node } from "./nodes";
 import type { SharePalette } from "./palettes";
@@ -54,18 +56,22 @@ const ART_TIMEOUT_MS = 4_000;
 
 /**
  * Gets the album art as a data URL, or null when it is not available.
- * Only HTTPS images are read, and a failure gives null, so that the card shows the play count in the hub.
+ * The function reads only HTTPS images on the image hosts of Last.fm and Deezer, and it does not follow a redirect.
+ * A failure gives null, so that the card shows the play count in the hub.
  */
 export function fetchArt(url: string | null): Promise<string | null> {
   return tracing.enterSpan("share.art", () => readArt(url));
 }
 
 async function readArt(url: string | null): Promise<string | null> {
-  if (!url?.startsWith("https://")) return null;
+  if (!url) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(ART_TIMEOUT_MS) });
+    const { protocol, hostname } = new URL(url);
+    if (protocol !== "https:" || !(LASTFM_IMAGE_HOSTS.has(hostname) || DEEZER_IMAGE_HOSTS.has(hostname))) return null;
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(ART_TIMEOUT_MS) });
     const type = res.headers.get("content-type") ?? "";
     if (!res.ok || !/^image\/(jpeg|png)$/.test(type.split(";")[0])) return null;
+    if (Number(res.headers.get("content-length")) > MAX_ART_BYTES) return null;
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.byteLength > MAX_ART_BYTES) return null;
     let binary = "";

@@ -292,6 +292,17 @@ export async function recentWorkouts(db: D1Database, hevyUserId: string, lastfmU
   return results;
 }
 
+/**
+ * Deletes the windows of the workouts of a Hevy user that are for a different Last.fm user.
+ * Thus, the cache keeps the scrobbles of one Last.fm user for each Hevy user. The daily cleanup deletes the scrobbles without a window.
+ */
+export async function dropOtherWindows(db: D1Database, hevyUserId: string, lastfmUser: string): Promise<void> {
+  await db
+    .prepare("DELETE FROM scrobble_windows WHERE lastfm_user != ?1 AND workout_id IN (SELECT id FROM workouts WHERE hevy_user_id = ?2)")
+    .bind(lastfmUser, hevyUserId)
+    .run();
+}
+
 /** Returns the number of cached scrobbles in a window. */
 export async function countScrobbles(db: D1Database, lastfmUser: string, w: PlanWorkout): Promise<number> {
   const row = await db
@@ -765,6 +776,7 @@ export async function readWorkouts(
 /**
  * Deletes the cached workouts, windows, sync state, sync runs, and exercise bests of a Hevy user.
  * Scrobbles stay, because they are public Last.fm data. The maintenance Workflow deletes scrobbles that no window covers.
+ * The `sync_starts` rows stay for the daily limit of runs. The maintenance Workflow deletes them after 1 day.
  */
 export async function deleteUserData(db: D1Database, hevyUserId: string): Promise<void> {
   await ensureSchema(db);

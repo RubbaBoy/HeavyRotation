@@ -52,6 +52,15 @@ export async function queuePosition(db: D1Database, createdAt: number): Promise<
   return row?.n ?? 0;
 }
 
+/** The number of runs that the user started after a time (Unix seconds). */
+export async function countRunsSince(db: D1Database, hevyUserId: string, since: number): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM sync_starts WHERE hevy_user_id = ? AND created_at > ?")
+    .bind(hevyUserId, since)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 /** Returns the IDs of all runs of the user. */
 export async function runIds(db: D1Database, hevyUserId: string): Promise<string[]> {
   const { results } = await db
@@ -64,6 +73,7 @@ export async function runIds(db: D1Database, hevyUserId: string): Promise<string
 /**
  * Adds a queued run. Returns false if the user already has a run that is not finished.
  * The unique index `sync_runs_active` makes this check safe for two requests at the same time.
+ * It also counts the run for the daily limit (`sync_starts`).
  */
 export async function insertRun(db: D1Database, runId: string, hevyUserId: string, lastfmUser: string, scope: SyncScope): Promise<boolean> {
   const result = await db
@@ -72,7 +82,9 @@ export async function insertRun(db: D1Database, runId: string, hevyUserId: strin
     )
     .bind(runId, hevyUserId, lastfmUser, scope, nowSeconds())
     .run();
-  return result.meta.changes > 0;
+  if (result.meta.changes === 0) return false;
+  await db.prepare("INSERT OR IGNORE INTO sync_starts (run_id, hevy_user_id, created_at) VALUES (?, ?, ?)").bind(runId, hevyUserId, nowSeconds()).run();
+  return true;
 }
 
 export async function deleteRun(db: D1Database, runId: string): Promise<void> {

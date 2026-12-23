@@ -88,7 +88,12 @@ The app uses Hevy OAuth only.
 4. The Worker exchanges the authorization code for tokens on the server.
 5. The callback sends the user to `/`.
 
-If the callback fails, the Worker sends the user to `/?hevy_error=<code>`. The code is `access_denied`, `state_mismatch`, or `oauth_error`.
+If the callback fails, the Worker sends the user to `/?hevy_error=<code>`. The code is `access_denied`, `state_mismatch`, `oauth_error`, or `busy`.
+
+The OAuth state:
+
+- `/api/hevy/login` puts the state in an encrypted (AES-GCM) cookie that expires after 10 minutes.
+- The callback accepts only a state cookie that the Worker made. Thus, a client cannot start a token request without `/api/hevy/login`.
 
 The session:
 
@@ -120,6 +125,7 @@ The `DB` binding is a D1 database. It never holds credentials.
 | `deezer_art` | The results of the Deezer searches, for all users |
 | `hevy_images` | The images that the app added to a workout in Hevy |
 | `sync_runs` | One row for each sync run |
+| `sync_starts` | The start time of each sync run of a user in the last day, for the daily limit |
 
 - The Worker makes the tables when it first uses the database (`worker/db.ts`). You do not need to apply migrations.
 - For local development, the Cloudflare Vite plugin supplies a local database. No setup is necessary.
@@ -130,6 +136,12 @@ The `DB` binding is a D1 database. It never holds credentials.
 The sync runs on the server as a Workflow (`SyncWorkflow`). The user can close the page during a sync. The sync continues.
 
 `POST /api/sync` starts a run. Each user has a maximum of one active run. The `sync_runs` table records each run.
+
+Each run uses the shared limits of Hevy, Last.fm, and Deezer. Thus, a user has these limits:
+
+- A user can start a maximum of 60 runs in 24 hours. Then `POST /api/sync` returns 429 and the code `sync_limit`.
+- The `sync_starts` table counts the runs. Its rows stay when the user disconnects Hevy.
+- The cache keeps the scrobbles of one Last.fm user for each Hevy user. A run deletes the windows of the user that are for a different Last.fm user.
 
 ### The phases of a year run
 
@@ -198,6 +210,7 @@ The `MaintenanceWorkflow` runs at 17 minutes after each hour.
 | 03:00 UTC | It deletes scrobbles that no workout uses. | |
 | 03:00 UTC | It deletes artist tags and failed Deezer searches that no scrobble uses. | |
 | 03:00 UTC | It deletes Last.fm profiles and sync runs that are older than 30 days. | |
+| 03:00 UTC | It deletes the `sync_starts` rows that are older than 1 day. | |
 | 03:00 UTC | It marks active runs that are older than 6 hours as `failed`. | |
 
 The tags and the searches run at the same time.
@@ -393,9 +406,10 @@ The rate limiting bindings (`cloudflare.config.ts`, `worker/limits.ts`) limit th
 
 | Binding | Key | Limit | Routes |
 | --- | --- | --- | --- |
-| `RL_ANON` | IP address | 20 requests a minute | Routes that call an upstream API without a verified identity |
-| `RL_USER` | Hevy user ID | 40 requests a minute | The sync and data routes |
+| `RL_ANON` | IP address | 20 requests a minute | Routes that call an upstream API without a verified identity: `/api/hevy/login`, `/api/hevy/callback`, and `/api/lastfm/connect` |
+| `RL_USER` | Hevy user ID | 40 requests a minute | All routes that use the Hevy session |
 
+- A refresh of the Hevy access token also counts against `RL_USER`, before the Worker calls Hevy.
 - Each Cloudflare location counts separately, and the counts are approximate.
 - A rate limit response has the status 429, a `Retry-After` header, and `retryAfter` and `scope` in the error body.
 - A temporary error of an upstream API on an API route gives the status 503 and the code `upstream_unavailable`, with `Retry-After`.
@@ -409,7 +423,13 @@ Requests and responses:
 - Request bodies have a maximum size of 1 KB.
 - API responses have `Cache-Control: no-store` and the Hono secure headers.
 - An image response has `private, max-age=300`, so only the browser of the user keeps it.
-- `public/_headers` sets the CSP and other headers for the SPA.
+- `public/_headers` sets the CSP and other headers for the SPA. The CSP permits remote images only from the image hosts of Last.fm and Deezer.
+- Error messages do not hold the message text of an upstream API.
+
+Album art in the images:
+
+- The Worker reads album art only from the image hosts of Last.fm and Deezer, over HTTPS.
+- The Worker does not follow a redirect, and it does not read a file that is larger than 2 MB.
 
 Data:
 
@@ -438,7 +458,7 @@ Each error response has the body `{ error: { code, message } }`.
 | --- | --- |
 | `GET /api/hevy/login` | Starts OAuth. Sets a state cookie, then sends the user to Hevy. |
 | `GET /api/hevy/callback` | The OAuth redirect URI. |
-| `POST /api/hevy/logout` | Deletes the sync runs, the cached data of the user, and the session cookie. |
+| `POST /api/hevy/logout` | Deletes the sync runs, the cached data of the user, and the session cookie. The `sync_starts` rows stay for a maximum of 2 days. |
 | `GET /api/hevy/me` | Returns `{ username, profilePic }`, or 401 `not_connected`. |
 | `POST /api/lastfm/connect` | Body `{ username }`. Checks the Last.fm user, then sets the `lastfm_user` cookie. Returns `{ username }`. |
 | `GET /api/lastfm/me` | Returns `{ username }` from the cookie, or 401 `not_connected`. |
@@ -467,6 +487,7 @@ The body of `POST /api/sync` is `{ scope, older }`. The two fields are optional:
 - With `recent`, `older: true` gets the Hevy page of workouts after the cached workouts.
 - If the user has an active run, the route returns that run.
 - If a run of the same scope ended less than 2 minutes ago, the route returns that run.
+- If the user started 60 runs in the last 24 hours, the route returns 429 and the code `sync_limit`.
 
 ### Data of the Wrapped
 

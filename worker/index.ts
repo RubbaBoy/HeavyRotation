@@ -24,7 +24,7 @@ import { DEFAULT_SESSION_LAYOUT, SESSION_CARDS, SESSION_LAYOUTS, SHARE_CARDS, SH
 import { buildSessionCard, SESSION_SIZE, sessionArtUrls } from "./share/session-templates";
 import { countWorkouts, deleteUserData, hasAllWorkouts, MAX_HEVY_PAGES, readExerciseData, readHevyImages, readWorkoutExercises, readWorkouts, recordHevyImage, saveMediaCount } from "./sync";
 import { initialSnapshot, reduceSyncEvent, sameSnapshot, TERMINAL_STATUSES, type SyncEvent } from "./sync-events";
-import { deleteRun, finishRun, insertRun, latestRun, queuePosition, runIds } from "./sync-runs";
+import { countRunsSince, deleteRun, finishRun, insertRun, latestRun, queuePosition, runIds } from "./sync-runs";
 import { syncTokenPurpose, type SyncParams, type SyncToken } from "./sync-workflow";
 import {
   ACTIVE_SYNC_STATUSES,
@@ -56,6 +56,7 @@ const LASTFM_USERNAME = /^[A-Za-z][A-Za-z0-9_-]{1,14}$/;
 const LASTFM_COOKIE = "lastfm_user";
 const LASTFM_COOKIE_TTL = 365 * 24 * 60 * 60;
 const MAX_BODY_BYTES = 1024;
+const DAY_SECONDS = 86_400;
 
 const app = new Hono<AppEnv>().basePath("/api");
 
@@ -156,22 +157,32 @@ app.get("/hevy/login", async (c) => {
     }
     throw err;
   }
-  const state = issueState(c);
+  const state = await issueState(c);
   return c.redirect(buildAuthorizeUrl(clientId, redirectUri(c), state));
 });
 
 /**
  * Hevy sends the user to this URL with `?code&state` or `?error=access_denied`. This route always sends the user back to the SPA.
- * It has no IP rate limit: it needs the single-use state cookie from `/hevy/login`, and the code expires after 10 minutes.
+ * The route accepts only an encrypted state cookie from `/hevy/login`. It applies the IP rate limit before the call to Hevy.
+ * If the limit stops the request, the Worker sends the user to `/?hevy_error=busy&retry_after=N`.
  */
 app.get("/hevy/callback", async (c) => {
   const back = (error?: string) => c.redirect(error ? `/?hevy_error=${encodeURIComponent(error)}` : "/");
   const { code, state, error } = c.req.query();
 
-  const stateOk = consumeState(c, state);
+  const stateOk = await consumeState(c, state);
   if (error) return back(error === "access_denied" ? "access_denied" : "oauth_error");
   if (!stateOk) return back("state_mismatch");
   if (!code) return back("oauth_error");
+
+  try {
+    await take(c.env.RL_ANON, clientIp(c.req.raw), "anon");
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "rate_limited") {
+      return c.redirect(`/?hevy_error=busy&retry_after=${err.retryAfter ?? 15}`);
+    }
+    throw err;
+  }
 
   try {
     const tokens = await exchangeCode(
@@ -197,9 +208,11 @@ app.post("/hevy/logout", async (c) => {
     session = await readSession(c);
   } catch (err) {
     // Without a valid session, there is no user whose data the Worker can delete.
-    if (!(err instanceof ApiError)) throw err;
+    // After a rate limit, the client sends the request again, so the session stays.
+    if (!(err instanceof ApiError) || err.code === "rate_limited") throw err;
   }
   if (session) {
+    await take(c.env.RL_USER, session.userId, "user");
     const db = c.env.DB;
     await ensureSchema(db);
     const ids = await runIds(db, session.userId);
@@ -217,7 +230,7 @@ app.post("/hevy/logout", async (c) => {
 
 /** Returns the connected Hevy user. */
 app.get("/hevy/me", async (c) => {
-  const user = await requireHevyUser(c);
+  const user = await requireLimitedHevyUser(c);
   return c.json<HevyMeResponse>({ username: user.username, profilePic: user.profilePic });
 });
 
@@ -249,6 +262,8 @@ app.post("/lastfm/logout", (c) => {
 const SYNC_TOKEN_SECONDS = 45 * 60;
 /** After a complete run, a new run starts only after this time. Until then, `POST /api/sync` returns the complete run. */
 const RESTART_COOLDOWN = 120;
+/** The maximum number of runs that one user can start in DAY_SECONDS. Each run uses the shared limits of Hevy, Last.fm, and Deezer. */
+const MAX_DAILY_RUNS = 60;
 /** The time between two messages on the event stream when nothing changes. Proxies close streams that are silent for too long. */
 const PING_MS = 15_000;
 
@@ -272,6 +287,7 @@ app.get("/sync", async (c) => {
  * The run gets the Hevy access token, encrypted and bound to the run ID. The refresh token stays in the cookie.
  * Body: `{ scope?: "year" | "recent", older?: boolean }`. The default scope is "year".
  * With the "recent" scope, `older: true` gets the Hevy page of workouts after the cached workouts.
+ * A user can start MAX_DAILY_RUNS runs in 24 hours. Then the route returns `sync_limit`.
  */
 app.post("/sync", smallBody, async (c) => {
   const body = await readJson(c);
@@ -292,6 +308,10 @@ app.post("/sync", smallBody, async (c) => {
     latest.finishedAt !== null &&
     nowSeconds() - latest.finishedAt < RESTART_COOLDOWN;
   if (latest && (isActive(latest) || recent)) return c.json<SyncRunResponse>(await syncResponse(db, session.userId));
+
+  if ((await countRunsSince(db, session.userId, nowSeconds() - DAY_SECONDS)) >= MAX_DAILY_RUNS) {
+    throw new ApiError("sync_limit", 429, "You reached the daily limit of syncs. Try again tomorrow.");
+  }
 
   const runId = `sync-${session.userId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 70)}-${Date.now()}`;
   if (!(await insertRun(db, runId, session.userId, lastfm.toLowerCase(), scope))) {
@@ -564,7 +584,6 @@ app.get("/share/:card", async (c) => {
 /* ---------- Workout images ---------- */
 
 const WORKOUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const DAY_SECONDS = 86_400;
 
 /** Reads the cached workouts of the year with their tracks and their exercises. */
 async function readSessionData(db: D1Database, hevyUserId: string, lastfm: string | null) {

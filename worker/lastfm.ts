@@ -76,7 +76,7 @@ export async function lastfmCall<T>(
       case 29: // Rate limit. The gate sets the wait time (see worker/upstream-gate.ts).
         throw new ApiError("rate_limited", 429, "Last.fm is rate limiting requests.", { scope: "lastfm" });
       default:
-        throw new ApiError("upstream_error", 502, `Last.fm error ${body.error}: ${body.message ?? "unknown"}`);
+        throw new ApiError("upstream_error", 502, `Last.fm error ${body.error}.`);
     }
   }
   if (!res.ok || !body) logEvent("upstream_error", { api: "lastfm", kind: "http", status: res.status }, "warn");
@@ -108,7 +108,7 @@ interface LastfmImage {
 /** Last.fm sends this image when it has no album art. */
 const PLACEHOLDER_IMAGE = "2a96cbd8b46e442fc41c2b86b821562f";
 /** The hosts of the Last.fm images. */
-const IMAGE_HOSTS = new Set(["lastfm-img.freetls.fastly.net", "lastfm.freetls.fastly.net"]);
+export const LASTFM_IMAGE_HOSTS: ReadonlySet<string> = new Set(["lastfm-img.freetls.fastly.net", "lastfm.freetls.fastly.net"]);
 
 /**
  * Returns the URL of the album art (300 pixels, or 174 pixels if Last.fm has no larger size).
@@ -119,7 +119,7 @@ export function albumArtUrl(images: LastfmImage[] | undefined): string | null {
   if (!url || url.includes(PLACEHOLDER_IMAGE)) return null;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && IMAGE_HOSTS.has(parsed.hostname) ? url : null;
+    return parsed.protocol === "https:" && LASTFM_IMAGE_HOSTS.has(parsed.hostname) ? url : null;
   } catch {
     return null;
   }

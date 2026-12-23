@@ -126,6 +126,7 @@ export class MaintenanceWorkflow extends WorkflowEntrypoint<Env> {
           ),
           db.prepare("DELETE FROM lastfm_profiles WHERE checked_at < ?").bind(now - KEEP_SECONDS),
           db.prepare("DELETE FROM sync_runs WHERE created_at < ?").bind(now - KEEP_SECONDS),
+          db.prepare("DELETE FROM sync_starts WHERE created_at < ?").bind(now - 24 * 60 * 60),
           db
             .prepare(
               `UPDATE sync_runs SET status = 'failed', error_code = 'stale', finished_at = ?

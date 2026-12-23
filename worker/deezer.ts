@@ -12,7 +12,7 @@ const TIMEOUT_MS = 10_000;
 /** The number of search results that the Worker compares with the album. */
 const SEARCH_LIMIT = 10;
 /** The host of the Deezer images. */
-const IMAGE_HOSTS = new Set(["cdn-images.dzcdn.net"]);
+export const DEEZER_IMAGE_HOSTS: ReadonlySet<string> = new Set(["cdn-images.dzcdn.net"]);
 
 interface DeezerAlbum {
   title?: string;
@@ -50,7 +50,7 @@ export function deezerImageUrl(url: string | undefined): string | null {
   if (!url) return null;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && IMAGE_HOSTS.has(parsed.hostname) ? url : null;
+    return parsed.protocol === "https:" && DEEZER_IMAGE_HOSTS.has(parsed.hostname) ? url : null;
   } catch {
     return null;
   }
@@ -120,7 +120,7 @@ async function deezerSearch<T>(path: string, q: string): Promise<T[]> {
     logEvent("upstream_error", { api: "deezer", kind: "api_error", status: res.status, deezerError: body.error.code }, "warn");
     // Code 4: "Quota limit exceeded". The gate sets the wait time (see worker/upstream-gate.ts).
     if (body.error.code === 4) throw new ApiError("rate_limited", 429, "Deezer is rate limiting requests.", { scope: "deezer" });
-    throw new ApiError("upstream_error", 502, `Deezer error ${body.error.code ?? "unknown"}: ${body.error.message ?? ""}`);
+    throw new ApiError("upstream_error", 502, `Deezer error ${body.error.code ?? "unknown"}.`);
   }
   if (!res.ok || !body) logEvent("upstream_error", { api: "deezer", kind: "http", status: res.status }, "warn");
   if (res.status === 429) throw new ApiError("rate_limited", 429, "Deezer is rate limiting requests.", { scope: "deezer" });
